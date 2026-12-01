@@ -17,7 +17,7 @@ import com.indocrm.indocrm.model.Telecaller;
 import com.indocrm.indocrm.repository.EmployeeRepository;
 import com.indocrm.indocrm.repository.TelecallerRepository;
 import com.indocrm.indocrm.repository.UserRepository;
-
+import org.springframework.dao.DuplicateKeyException;
 @Service
 public class TelecallerService {
 
@@ -58,56 +58,95 @@ public class TelecallerService {
         return telecallerRepository.findByAssignedPhoneNumber(phoneNumber);
     }
 
-    public Telecaller createTelecaller(Telecaller telecaller) {
-        if (telecaller.getUsername() == null || telecaller.getUsername().trim().isEmpty()) {
-            throw new RuntimeException("Username is required");
-        }
-        // Login compares the username exactly, so never store leading/trailing spaces.
-        telecaller.setUsername(telecaller.getUsername().trim());
+  public Telecaller createTelecaller(Telecaller telecaller) {
+    if (telecaller.getUsername() == null || telecaller.getUsername().trim().isEmpty()) {
+        throw new RuntimeException("Username is required");
+    }
+    // Login compares the username exactly, so never store leading/trailing spaces.
+    telecaller.setUsername(telecaller.getUsername().trim());
 
-        if (telecallerRepository.existsByUsername(telecaller.getUsername())) {
-            throw new RuntimeException("Username already exists: " + telecaller.getUsername());
-        }
-        // "users" (super admin / admin) is looked up first at login, so a telecaller with the
-        // same username could never log in. Refuse it up front instead.
-        if (userRepository.existsByUsername(telecaller.getUsername())) {
-            throw new RuntimeException("Username already exists: " + telecaller.getUsername());
-        }
-        if (telecaller.getEmployeeId() == null || telecaller.getEmployeeId().isEmpty()) {
-            long count = telecallerRepository.count() + 100;
-            telecaller.setEmployeeId("EMP-" + count);
-        } else if (telecallerRepository.existsByEmployeeId(telecaller.getEmployeeId())) {
-            throw new RuntimeException("Employee ID already exists: " + telecaller.getEmployeeId());
-        }
-
-        // Encode password
-        String rawPassword;
-        if (telecaller.getPassword() != null && !telecaller.getPassword().isEmpty()) {
-            rawPassword = telecaller.getPassword();
-            telecaller.setPassword(passwordEncoder.encode(rawPassword));
-        } else {
-            rawPassword = "Temp@" + UUID.randomUUID().toString().substring(0, 6);
-            telecaller.setPassword(passwordEncoder.encode(rawPassword));
-        }
-
-        if (telecaller.getRole() == null) telecaller.setRole("Telecaller");
-        if (telecaller.getStatus() == null) telecaller.setStatus("Active");
-        if (telecaller.getDistricts() == null) telecaller.setDistricts(List.of());
-        if (telecaller.getCategories() == null) telecaller.setCategories(List.of());
-        if (telecaller.getPermissions() == null) telecaller.setPermissions(new java.util.HashMap<>());
-        if (telecaller.getPerformance() == null) telecaller.setPerformance(new java.util.HashMap<>());
-        if (telecaller.getPhoneNumberStatus() == null) telecaller.setPhoneNumberStatus("Inactive");
-
-        telecaller.setCreatedAt(new Date());
-        telecaller.setUpdatedAt(new Date());
-        telecaller.setEnabled(!"Inactive".equalsIgnoreCase(telecaller.getStatus()));
-
-        Telecaller saved = telecallerRepository.save(telecaller);
-        createEmployeeFromTelecaller(saved, rawPassword);
-        
-        return saved;
+    if (telecallerRepository.existsByUsername(telecaller.getUsername())) {
+        throw new RuntimeException("Username already exists: " + telecaller.getUsername());
+    }
+    // "users" (super admin / admin) is looked up first at login, so a telecaller with the
+    // same username could never log in. Refuse it up front instead.
+    if (userRepository.existsByUsername(telecaller.getUsername())) {
+        throw new RuntimeException("Username already exists: " + telecaller.getUsername());
     }
 
+    // Employee ID handling
+    boolean autoEmployeeId = telecaller.getEmployeeId() == null
+            || telecaller.getEmployeeId().trim().isEmpty();
+
+    if (autoEmployeeId) {
+        telecaller.setEmployeeId(generateUniqueEmployeeId());
+    } else {
+        telecaller.setEmployeeId(telecaller.getEmployeeId().trim());
+        if (telecallerRepository.existsByEmployeeId(telecaller.getEmployeeId())) {
+            throw new RuntimeException("Employee ID already exists: " + telecaller.getEmployeeId());
+        }
+    }
+
+    // Encode password
+    String rawPassword;
+    if (telecaller.getPassword() != null && !telecaller.getPassword().isEmpty()) {
+        rawPassword = telecaller.getPassword();
+        telecaller.setPassword(passwordEncoder.encode(rawPassword));
+    } else {
+        rawPassword = "Temp@" + UUID.randomUUID().toString().substring(0, 6);
+        telecaller.setPassword(passwordEncoder.encode(rawPassword));
+    }
+
+    if (telecaller.getRole() == null) telecaller.setRole("Telecaller");
+    if (telecaller.getStatus() == null) telecaller.setStatus("Active");
+    if (telecaller.getDistricts() == null) telecaller.setDistricts(List.of());
+    if (telecaller.getCategories() == null) telecaller.setCategories(List.of());
+    if (telecaller.getPermissions() == null) telecaller.setPermissions(new java.util.HashMap<>());
+    if (telecaller.getPerformance() == null) telecaller.setPerformance(new java.util.HashMap<>());
+    if (telecaller.getPhoneNumberStatus() == null) telecaller.setPhoneNumberStatus("Inactive");
+
+    telecaller.setCreatedAt(new Date());
+    telecaller.setUpdatedAt(new Date());
+    telecaller.setEnabled(!"Inactive".equalsIgnoreCase(telecaller.getStatus()));
+
+    Telecaller saved = saveWithEmployeeIdRetry(telecaller, autoEmployeeId);
+    createEmployeeFromTelecaller(saved, rawPassword);
+
+    return saved;
+}
+
+// Finds the next free "EMP-<number>" — never reuses an ID that already exists,
+// even if telecallers were deleted or IDs were typed in manually.
+private String generateUniqueEmployeeId() {
+    long next = telecallerRepository.count() + 100;
+    String candidate = "EMP-" + next;
+    while (telecallerRepository.existsByEmployeeId(candidate)) {
+        next++;
+        candidate = "EMP-" + next;
+    }
+    return candidate;
+}
+
+// Saves the telecaller. If two admins create telecallers at the same instant and an
+// auto-generated employeeId collides, retry with a fresh ID (up to 5 times).
+private Telecaller saveWithEmployeeIdRetry(Telecaller telecaller, boolean autoEmployeeId) {
+    int attempts = 0;
+    while (true) {
+        try {
+            return telecallerRepository.save(telecaller);
+        } catch (DuplicateKeyException e) {
+            String msg = String.valueOf(e.getMessage());
+            boolean employeeIdClash = msg.contains("employeeId");
+            if (!autoEmployeeId || !employeeIdClash || ++attempts >= 5) {
+                if (employeeIdClash) {
+                    throw new RuntimeException("Employee ID already exists: " + telecaller.getEmployeeId());
+                }
+                throw e;
+            }
+            telecaller.setEmployeeId(generateUniqueEmployeeId());
+        }
+    }
+}
     // NEW: Assign phone number to telecaller
     @Transactional
     public Telecaller assignPhoneNumber(String telecallerId, String phoneNumber) {
