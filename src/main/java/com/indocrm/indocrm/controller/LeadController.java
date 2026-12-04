@@ -73,6 +73,20 @@ public class LeadController {
     }
 
     // ============================================================
+    // ADD NEXT TELECALLER UPDATE (UPn) - atomic, saved in MongoDB
+    // ============================================================
+
+    @PostMapping("/{leadId}/updates")
+    public ResponseEntity<LeadResponse> addLeadUpdate(
+            @PathVariable String leadId,
+            @RequestBody Map<String, String> body) {
+
+        return ResponseEntity.ok(
+                leadService.addLeadUpdate(leadId, body == null ? null : body.get("text"))
+        );
+    }
+
+    // ============================================================
     // GET SINGLE LEAD
     // ============================================================
 

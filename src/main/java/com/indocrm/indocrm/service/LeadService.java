@@ -313,6 +313,73 @@ public class LeadService {
         return convertToResponse(updatedLead);
     }
 
+    // ===================== ADD NEXT UPn UPDATE (atomic, saved in MongoDB) =====================
+    public LeadResponse addLeadUpdate(String leadId, String text) {
+        if (text == null || text.trim().isEmpty()) {
+            throw new RuntimeException("Update text is required");
+        }
+        String updateText = text.trim();
+
+        Lead lead = leadRepository.findByLeadId(leadId)
+                .orElseThrow(() -> new RuntimeException("Lead not found with ID: " + leadId));
+        assertLeadAccess(lead);
+
+        // 1) existing notes JSON
+        Map<String, Object> record = new LinkedHashMap<>();
+        String notes = lead.getNotes();
+        if (notes != null && !notes.trim().isEmpty()) {
+            String t = notes.trim();
+            try {
+                if (t.startsWith("{")) {
+                    record.putAll(UP_JSON_MAPPER.readValue(t,
+                            new com.fasterxml.jackson.core.type.TypeReference<LinkedHashMap<String, Object>>() {}));
+                } else {
+                    record.put("Legacy Note", notes);
+                }
+            } catch (Exception e) {
+                record.put("Legacy Note", notes);
+            }
+        }
+
+        // 2) next number = highest UPn anywhere (notes JSON, excelData, legacy up1..up5) + 1
+        int max = 0;
+        for (Map.Entry<String, Object> e : record.entrySet()) {
+            if (hasText(e.getValue())) max = Math.max(max, upNumber(e.getKey()));
+        }
+        if (lead.getExcelData() != null) {
+            for (Map.Entry<String, Object> e : lead.getExcelData().entrySet()) {
+                if (hasText(e.getValue())) max = Math.max(max, upNumber(e.getKey()));
+            }
+        }
+        if (hasText(lead.getUp1())) max = Math.max(max, 1);
+        if (hasText(lead.getUp2())) max = Math.max(max, 2);
+        if (hasText(lead.getUp3())) max = Math.max(max, 3);
+        if (hasText(lead.getUp4())) max = Math.max(max, 4);
+        if (hasText(lead.getUp5())) max = Math.max(max, 5);
+
+        String updateKey = "UP" + (max + 1);
+        record.put(updateKey, updateText);
+
+        String json;
+        try {
+            json = UP_JSON_MAPPER.writeValueAsString(record);
+        } catch (Exception e) {
+            throw new RuntimeException("Could not save update: " + e.getMessage());
+        }
+
+        // 3) save to MongoDB
+        lead.setNotes(json);
+        syncUpdateEntriesToExcelData(lead, json);
+        lead.setUpdatedAt(new Date());
+        Lead saved = leadRepository.save(lead);
+
+        recordActivity(saved, "TELECALLER_UPDATE", "Telecaller", "Update added", updateKey,
+                null, updateText, updateKey + " added", currentUsernameOr("System"));
+        saved = leadRepository.save(saved);
+
+        return convertToResponse(saved);
+    }
+
     // ===================== TELECALLER UPDATES (UP1, UP2, ... UPn) =====================
     // Matches "UP1", "up1", "UP 1", "Up_2" ...
     private static final Pattern UP_KEY_PATTERN =
