@@ -38,11 +38,23 @@ public class CallController {
         this.accessService = accessService;
     }
 
+    /** Lead calls: district check. Dialpad calls without a lead: only the telecaller who made them. */
+    private void requireCallAccess(String callId) {
+        CallResponse existing = callService.getCallById(callId);
+        if (existing.getLeadId() != null && !existing.getLeadId().isBlank()) {
+            accessService.requireLeadAccess(existing.getLeadId());
+        } else if (!accessService.currentUsername().equals(existing.getAgentUsername())) {
+            throw new org.springframework.security.access.AccessDeniedException("This call belongs to another user");
+        }
+    }
+
     @PostMapping
     @PreAuthorize("hasAnyRole('ADMIN', 'SUPER_ADMIN', 'EMPLOYEE', 'TELECALLER')")
     public ResponseEntity<CallResponse> createCall(@RequestBody CallRequest request) {
         String username = SecurityContextHolder.getContext().getAuthentication().getName();
-        if (accessService.isTelecaller()) accessService.requireLeadAccess(request.getLeadId());
+        // Dialpad calls to a number that is not a lead have no leadId.
+        if (request.getLeadId() == null || request.getLeadId().isBlank()) request.setLeadId(null);
+        else if (accessService.isTelecaller()) accessService.requireLeadAccess(request.getLeadId());
         request.setAgentUsername(username);
         
         CallResponse response = callService.createCall(request);
@@ -52,10 +64,7 @@ public class CallController {
     @PutMapping("/{id}")
     @PreAuthorize("hasAnyRole('ADMIN', 'SUPER_ADMIN', 'EMPLOYEE', 'TELECALLER')")
     public ResponseEntity<CallResponse> updateCall(@PathVariable String id, @RequestBody CallRequest request) {
-        if (accessService.isTelecaller()) {
-            CallResponse existing = callService.getCallById(id);
-            accessService.requireLeadAccess(existing.getLeadId());
-        }
+        if (accessService.isTelecaller()) requireCallAccess(id);
         CallResponse response = callService.updateCall(id, request);
         return ResponseEntity.ok(response);
     }
@@ -63,7 +72,7 @@ public class CallController {
     @PatchMapping("/{id}/status")
     @PreAuthorize("hasAnyRole('ADMIN', 'SUPER_ADMIN', 'EMPLOYEE', 'TELECALLER')")
     public ResponseEntity<CallResponse> updateCallStatus(@PathVariable String id, @RequestBody Map<String, String> payload) {
-        if (accessService.isTelecaller()) { accessService.requireLeadAccess(callService.getCallById(id).getLeadId()); }
+        if (accessService.isTelecaller()) requireCallAccess(id);
         String status = payload.get("status");
         if (status == null || status.isEmpty()) {
             return ResponseEntity.badRequest().build();
@@ -77,7 +86,7 @@ public class CallController {
     @PatchMapping("/{id}/outcome")
     @PreAuthorize("hasAnyRole('ADMIN', 'SUPER_ADMIN', 'EMPLOYEE', 'TELECALLER')")
     public ResponseEntity<CallResponse> updateCallOutcome(@PathVariable String id, @RequestBody Map<String, String> payload) {
-        if (accessService.isTelecaller()) { accessService.requireLeadAccess(callService.getCallById(id).getLeadId()); }
+        if (accessService.isTelecaller()) requireCallAccess(id);
         String outcome = payload.get("outcome");
         if (outcome == null || outcome.isEmpty()) {
             return ResponseEntity.badRequest().build();
@@ -91,10 +100,7 @@ public class CallController {
     @GetMapping("/{id}")
     @PreAuthorize("hasAnyRole('ADMIN', 'SUPER_ADMIN', 'EMPLOYEE', 'TELECALLER')")
     public ResponseEntity<CallResponse> getCall(@PathVariable String id) {
-        if (accessService.isTelecaller()) {
-            CallResponse existing = callService.getCallById(id);
-            accessService.requireLeadAccess(existing.getLeadId());
-        }
+        if (accessService.isTelecaller()) requireCallAccess(id);
         CallResponse response = callService.getCallById(id);
         return ResponseEntity.ok(response);
     }

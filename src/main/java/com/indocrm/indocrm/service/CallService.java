@@ -187,7 +187,7 @@ public class CallService {
     }
 
     public List<CallResponse> getCallsByLeadId(String leadId) {
-        leadService.assertLeadAccess(leadRepository.findById(leadId).orElseThrow(() -> new RuntimeException("Lead not found")));
+        leadService.assertLeadAccess(leadRepository.findByLeadId(leadId).orElseThrow(() -> new RuntimeException("Lead not found")));
         return callRepository.findByLeadId(leadId).stream()
                 .map(this::convertToResponse)
                 .collect(Collectors.toList());
