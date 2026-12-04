@@ -41,8 +41,14 @@ public class Call {
     
     private String agentUsername;
     private String agentName;
+
+    // id of the phone-bridge call request (LocalSimCallService) - lets the server save the final duration itself
+    private String requestId;
     
     public Call() {}
+
+    public String getRequestId() { return requestId; }
+    public void setRequestId(String requestId) { this.requestId = requestId; }
 
     // Getters and Setters
     public String getId() { return id; }

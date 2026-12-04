@@ -17,6 +17,7 @@ public class CallRequest {
     private String callStatus;
     private String outcome;
     private Integer duration;
+    private String requestId;
     private String notes;
     private String remarks;
     private String sentiment;
@@ -59,6 +60,9 @@ public class CallRequest {
     public String getOutcome() { return outcome; }
     public void setOutcome(String outcome) { this.outcome = outcome; }
     
+    public String getRequestId() { return requestId; }
+    public void setRequestId(String requestId) { this.requestId = requestId; }
+
     public Integer getDuration() { return duration; }
     public void setDuration(Integer duration) { this.duration = duration; }
     

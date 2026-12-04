@@ -1,10 +1,13 @@
 package com.indocrm.indocrm.service;
 
+import com.indocrm.indocrm.model.Call;
+import com.indocrm.indocrm.repository.CallRepository;
 import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.messaging.simp.SimpMessagingTemplate;
 import org.springframework.stereotype.Service;
 
 import java.time.Instant;
+import java.util.Date;
 import java.util.Collections;
 import java.util.HashMap;
 import java.util.LinkedHashMap;
@@ -48,8 +51,12 @@ public class LocalSimCallService {
         volatile long lastBtTrueMs = 0;
     }
 
-    public LocalSimCallService(ObjectProvider<SimpMessagingTemplate> messagingProvider) {
+    private final CallRepository callRepository;
+
+    public LocalSimCallService(ObjectProvider<SimpMessagingTemplate> messagingProvider,
+                               CallRepository callRepository) {
         this.messagingProvider = messagingProvider;
+        this.callRepository = callRepository;
     }
 
     public Map<String, Object> createCommand(Map<String, Object> request) {
@@ -421,12 +428,41 @@ public class LocalSimCallService {
         long accumulated = readLong(c, "talkAccumulatedMs");
         if (segmentStart > 0) accumulated += Math.max(0L, t - segmentStart);
         int secs = (int) (accumulated / 1000L);
+        // The phone/companion may report its own talk time; use it when we never saw CONNECTED.
+        if (secs == 0 && duration != null && duration > 0) {
+            secs = duration;
+            accumulated = duration * 1000L;
+        }
         c.put("talkAccumulatedMs", accumulated);
         c.put("talkSegmentStartedAtMs", 0L);
         c.put("duration", secs);
         c.put("updatedAt", Instant.ofEpochMilli(t).toString());
         c.put("updatedAtMs", t);
         publish(c);
+        persistFinalCall(c, status, secs);
+    }
+
+    /**
+     * Writes the final status + talk time of a finished DIAL into MongoDB (calls collection) from the
+     * server itself, so the duration is stored even if the telecaller refreshes the page, closes the
+     * browser or logs out while / right after the call.
+     */
+    private void persistFinalCall(Map<String, Object> c, String status, int secs) {
+        try {
+            if (!"DIAL".equals(read(c, "action"))) return;
+            String requestId = read(c, "requestId");
+            if (requestId.isEmpty()) return;
+            callRepository.findFirstByRequestId(requestId).ifPresent(call -> {
+                int old = call.getDuration() == null ? 0 : call.getDuration();
+                call.setDuration(Math.max(old, secs));
+                call.setCallStatus(secs > 0 ? "ended" : status.toLowerCase());
+                if (call.getEndedAt() == null) call.setEndedAt(new Date());
+                call.setUpdatedAt(new Date());
+                callRepository.save(call);
+            });
+        } catch (Exception ignored) {
+            // the browser also saves the final duration; never break the call flow because of this
+        }
     }
 
     private void expireStale(long nowMs) {
@@ -534,8 +570,16 @@ public class LocalSimCallService {
 
     private static Map<String, Object> snapshot(Map<String, Object> source) {
         synchronized (source) {
-            return new LinkedHashMap<>(source);
+            Map<String, Object> copy = new LinkedHashMap<>(source);
+            // live talk time (hold time excluded) so the CRM timer always matches the server
+            String st = read(source, "status");
+            if ("CONNECTED".equals(st) || "ON_HOLD".equals(st)) {
+                long acc = readLong(source, "talkAccumulatedMs");
+                long seg = readLong(source, "talkSegmentStartedAtMs");
+                if (seg > 0) acc += Math.max(0L, System.currentTimeMillis() - seg);
+                copy.put("duration", (int) (acc / 1000L));
+            }
+            return copy;
         }
     }
 }
-

@@ -54,6 +54,7 @@ public class CallService {
         call.setCallStatus(request.getCallStatus() != null ? request.getCallStatus() : "ringing");
         call.setOutcome(request.getOutcome());
         call.setDuration(request.getDuration());
+        call.setRequestId(request.getRequestId());
         
         call.setNotes(request.getNotes());
         call.setRemarks(request.getRemarks());
@@ -138,7 +139,9 @@ public class CallService {
             call.setOutcome(request.getOutcome());
         }
         if (request.getDuration() != null) {
-            call.setDuration(request.getDuration());
+            // never replace a real talk time by a smaller / zero value
+            int oldDuration = call.getDuration() == null ? 0 : call.getDuration();
+            call.setDuration(Math.max(oldDuration, request.getDuration()));
         }
         if (request.getNotes() != null) {
             call.setNotes(request.getNotes());

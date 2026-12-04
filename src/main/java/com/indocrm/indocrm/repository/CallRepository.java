@@ -4,6 +4,7 @@ package com.indocrm.indocrm.repository;
 
 import java.util.Date;
 import java.util.List;
+import java.util.Optional;
 
 import org.springframework.data.mongodb.repository.MongoRepository;
 import org.springframework.data.mongodb.repository.Query;
@@ -15,6 +16,8 @@ import com.indocrm.indocrm.model.Call;
 public interface CallRepository extends MongoRepository<Call, String> {
     
     List<Call> findByLeadId(String leadId);
+
+    Optional<Call> findFirstByRequestId(String requestId);
     
     List<Call> findByAgentUsername(String agentUsername);
     
