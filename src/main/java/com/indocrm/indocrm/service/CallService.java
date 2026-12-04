@@ -122,6 +122,14 @@ public class CallService {
         if (call.getLeadId() != null) leadService.assertLeadAccess(leadRepository.findByLeadId(call.getLeadId()).orElseThrow(() -> new RuntimeException("Lead not found")));
         String oldOutcome = call.getOutcome();
         String oldStatus = call.getCallStatus();
+
+        // Link a dialpad call to the lead created for that number (only if it has no lead yet).
+        if (call.getLeadId() == null && request.getLeadId() != null && !request.getLeadId().isBlank()) {
+            leadService.assertLeadAccess(leadRepository.findByLeadId(request.getLeadId()).orElseThrow(() -> new RuntimeException("Lead not found")));
+            call.setLeadId(request.getLeadId());
+            if (request.getLeadName() != null) call.setLeadName(request.getLeadName());
+            if (request.getContactPerson() != null) call.setContactPerson(request.getContactPerson());
+        }
         
         if (request.getCallStatus() != null) {
             call.setCallStatus(request.getCallStatus());
