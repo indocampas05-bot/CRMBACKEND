@@ -1,4 +1,3 @@
-
 package com.indocrm.indocrm.model;
 
 import java.util.ArrayList;
@@ -30,6 +29,8 @@ public class Lead {
     private String name;
     private String mobile;
     private String phoneNumber;
+    // Canonical additional phone numbers beyond mobile + phoneNumber.
+    private List<String> additionalMobiles = new ArrayList<>();
     private String email;
     private String category;
     private String campaign;
@@ -113,6 +114,8 @@ public class Lead {
     public void setMobile(String mobile) { this.mobile = mobile; }
 
     public String getPhoneNumber() { return phoneNumber; }
+    public List<String> getAdditionalMobiles() { return additionalMobiles; }
+    public void setAdditionalMobiles(List<String> additionalMobiles) { this.additionalMobiles = additionalMobiles == null ? new ArrayList<>() : additionalMobiles; }
     public void setPhoneNumber(String phoneNumber) {
         this.phoneNumber = phoneNumber;
         if (this.mobile == null || this.mobile.isEmpty()) {
@@ -268,4 +271,3 @@ public class Lead {
     public void setActivityHistory(java.util.List<LeadActivity> activityHistory) { this.activityHistory = activityHistory; }
 
 }
-

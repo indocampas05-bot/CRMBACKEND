@@ -113,34 +113,93 @@ public class CallController {
         return ResponseEntity.ok(calls);
     }
 
+    /**
+     * My calls. Optional filters (Indian time):  ?period=today|week|month|year   or   ?from=yyyy-MM-dd[&to=yyyy-MM-dd]
+     * Without any filter every call is returned (old behaviour).
+     */
     @GetMapping("/agent")
     @PreAuthorize("hasAnyRole('ADMIN', 'SUPER_ADMIN', 'EMPLOYEE', 'TELECALLER')")
-    public ResponseEntity<List<CallResponse>> getMyCalls() {
+    public ResponseEntity<?> getMyCalls(@RequestParam(required = false) String period,
+                                        @RequestParam(required = false) String from,
+                                        @RequestParam(required = false) String to) {
         String username = SecurityContextHolder.getContext().getAuthentication().getName();
-        List<CallResponse> calls = callService.getCallsByAgent(username);
-        return ResponseEntity.ok(calls);
+        if (isBlank(period) && isBlank(from)) {
+            return ResponseEntity.ok(callService.getCallsByAgent(username));
+        }
+        Date[] range = parseRange(period, from, to);
+        if (range == null) return badRange();
+        return ResponseEntity.ok(callService.getCallsByAgentAndDateRange(username, range[0], range[1]));
     }
 
     @GetMapping("/agent/{username}")
     @PreAuthorize("hasAnyRole('ADMIN', 'SUPER_ADMIN')")
-    public ResponseEntity<List<CallResponse>> getCallsByAgent(@PathVariable String username) {
-        List<CallResponse> calls = callService.getCallsByAgent(username);
-        return ResponseEntity.ok(calls);
+    public ResponseEntity<?> getCallsByAgent(@PathVariable String username,
+                                             @RequestParam(required = false) String period,
+                                             @RequestParam(required = false) String from,
+                                             @RequestParam(required = false) String to) {
+        if (isBlank(period) && isBlank(from)) {
+            return ResponseEntity.ok(callService.getCallsByAgent(username));
+        }
+        Date[] range = parseRange(period, from, to);
+        if (range == null) return badRange();
+        return ResponseEntity.ok(callService.getCallsByAgentAndDateRange(username, range[0], range[1]));
     }
 
+    /**
+     * My numbers. No parameter = TODAY (old behaviour, the Call Panel header keeps working).
+     * ?period=today|week|month|year   or   ?from=yyyy-MM-dd[&to=yyyy-MM-dd]   (Indian time)
+     */
     @GetMapping("/stats")
     @PreAuthorize("hasAnyRole('ADMIN', 'SUPER_ADMIN', 'EMPLOYEE', 'TELECALLER')")
-    public ResponseEntity<CallStatsResponse> getCallStats() {
+    public ResponseEntity<?> getCallStats(@RequestParam(required = false) String period,
+                                          @RequestParam(required = false) String from,
+                                          @RequestParam(required = false) String to) {
         String username = SecurityContextHolder.getContext().getAuthentication().getName();
-        CallStatsResponse stats = callService.getCallStats(username);
-        return ResponseEntity.ok(stats);
+        Date[] range = parseRange(period, from, to);
+        if (range == null) return badRange();
+        return ResponseEntity.ok(callService.getCallStatsInRange(username, range[0], range[1]));
     }
 
+    /** My today / week / month / year numbers in ONE request: { today:{..}, week:{..}, month:{..}, year:{..} } */
+    @GetMapping("/stats/periods")
+    @PreAuthorize("hasAnyRole('ADMIN', 'SUPER_ADMIN', 'EMPLOYEE', 'TELECALLER')")
+    public ResponseEntity<?> getMyPeriodStats() {
+        String username = SecurityContextHolder.getContext().getAuthentication().getName();
+        return ResponseEntity.ok(callService.getCallStatsAllPeriods(username));
+    }
+
+    /** Everybody's numbers (Super Admin). Same filters as /stats. */
     @GetMapping("/stats/all")
     @PreAuthorize("hasAnyRole('ADMIN', 'SUPER_ADMIN')")
-    public ResponseEntity<CallStatsResponse> getAllCallStats() {
-        CallStatsResponse stats = callService.getCallStats(null);
-        return ResponseEntity.ok(stats);
+    public ResponseEntity<?> getAllCallStats(@RequestParam(required = false) String period,
+                                             @RequestParam(required = false) String from,
+                                             @RequestParam(required = false) String to) {
+        Date[] range = parseRange(period, from, to);
+        if (range == null) return badRange();
+        return ResponseEntity.ok(callService.getCallStatsInRange(null, range[0], range[1]));
+    }
+
+    /** Everybody's today / week / month / year numbers in ONE request (Super Admin dashboard). */
+    @GetMapping("/stats/all/periods")
+    @PreAuthorize("hasAnyRole('ADMIN', 'SUPER_ADMIN')")
+    public ResponseEntity<?> getAllPeriodStats() {
+        return ResponseEntity.ok(callService.getCallStatsAllPeriods(null));
+    }
+
+    private static boolean isBlank(String v) { return v == null || v.isBlank(); }
+
+    /** from/to (yyyy-MM-dd) wins over period; nothing given = today. Returns null if the input is invalid. */
+    private static Date[] parseRange(String period, String from, String to) {
+        try {
+            return CallService.resolveRange(period, from, to);
+        } catch (java.time.format.DateTimeParseException ex) {
+            return null;
+        }
+    }
+
+    private static ResponseEntity<?> badRange() {
+        return ResponseEntity.badRequest().body(Map.of("error",
+                "Use period=today|week|month|year, or from=yyyy-MM-dd (and optional to=yyyy-MM-dd)"));
     }
 
     @GetMapping("/date-range")
@@ -168,3 +227,4 @@ public class CallController {
         return ResponseEntity.ok(Map.of("message", "All calls for lead deleted successfully"));
     }
 }
+

@@ -14,6 +14,12 @@ public class Call {
     @Id
     private String id;
     
+    private String direction;
+    private Boolean incomingDispositionSaved;
+    public String getDirection() { return direction; }
+    public void setDirection(String direction) { this.direction = direction; }
+    public Boolean getIncomingDispositionSaved() { return incomingDispositionSaved; }
+    public void setIncomingDispositionSaved(Boolean saved) { this.incomingDispositionSaved = saved; }
     private String leadId;
     private String leadName;
     private String leadMobile;
@@ -44,8 +50,15 @@ public class Call {
 
     // id of the phone-bridge call request (LocalSimCallService) - lets the server save the final duration itself
     private String requestId;
+
+    // true once LocalSimCallService wrote the final status + talk time itself. After that the
+    // browser can no longer overwrite them (it used to turn answered calls into "no_answer").
+    private Boolean serverFinalized;
     
     public Call() {}
+
+    public Boolean getServerFinalized() { return serverFinalized; }
+    public void setServerFinalized(Boolean serverFinalized) { this.serverFinalized = serverFinalized; }
 
     public String getRequestId() { return requestId; }
     public void setRequestId(String requestId) { this.requestId = requestId; }
@@ -123,3 +136,4 @@ public class Call {
     public String getAgentName() { return agentName; }
     public void setAgentName(String agentName) { this.agentName = agentName; }
 }
+

@@ -10,6 +10,7 @@ public class LeadResponse {
     private String name;
     private String mobile;
     private String phoneNumber;
+    private List<String> additionalMobiles;
     private String email;
     private String category;
     private String campaign;
@@ -89,6 +90,8 @@ public class LeadResponse {
 
     public String getPhoneNumber() { return phoneNumber; }
     public void setPhoneNumber(String phoneNumber) { this.phoneNumber = phoneNumber; }
+    public List<String> getAdditionalMobiles() { return additionalMobiles; }
+    public void setAdditionalMobiles(List<String> additionalMobiles) { this.additionalMobiles = additionalMobiles; }
 
     public String getEmail() { return email; }
     public void setEmail(String email) { this.email = email; }

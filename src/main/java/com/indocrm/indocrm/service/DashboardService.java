@@ -649,7 +649,9 @@ public class DashboardService {
     private boolean isConnected(Call c) {
         String s = c.getCallStatus() == null ? "" : c.getCallStatus().toLowerCase(Locale.ROOT);
         String o = c.getOutcome() == null ? "" : c.getOutcome().toLowerCase(Locale.ROOT);
-        return s.equals("connected") || s.equals("ended") || s.equals("completed")
+        int secs = c.getDuration() == null ? 0 : c.getDuration();
+        // ended / completed WITHOUT talk time = nobody picked up
+        return s.equals("connected") || secs > 0
                 || o.contains("connected") || o.contains("answered");
     }
 
@@ -694,3 +696,4 @@ public class DashboardService {
         return Math.round(value * 100.0) / 100.0;
     }
 }
+

@@ -240,6 +240,74 @@ public class LeadService {
         return convertToResponse(savedLead);
     }
 
+    // ===================== UPDATE LEAD PHONE NUMBERS =====================
+    // The lead identity never changes. Phone numbers are normalized, de-duplicated,
+    // and stored on the same MongoDB lead document.
+    public LeadResponse updatePhoneNumbers(String leadId, List<String> requestedNumbers) {
+        Lead lead = leadRepository.findByLeadId(leadId)
+                .orElseThrow(() -> new RuntimeException("Lead not found with ID: " + leadId));
+        assertLeadAccess(lead);
+
+        if (requestedNumbers == null || requestedNumbers.isEmpty()) {
+            throw new IllegalArgumentException("At least one phone number is required.");
+        }
+
+        List<String> normalized = new ArrayList<>();
+        Set<String> seen = new HashSet<>();
+        for (String raw : requestedNumbers) {
+            if (raw == null || raw.isBlank()) continue;
+            String digits = raw.replaceAll("\\D", "");
+            if (digits.startsWith("0091")) digits = digits.substring(4);
+            else if (digits.startsWith("91") && digits.length() == 12) digits = digits.substring(2);
+            else if (digits.startsWith("0") && digits.length() == 11) digits = digits.substring(1);
+            if (digits.length() != 10 || !digits.matches("[6-9]\\d{9}")) {
+                throw new IllegalArgumentException("Invalid Indian mobile number: " + raw);
+            }
+            if (seen.add(digits)) normalized.add(digits);
+        }
+        if (normalized.isEmpty()) throw new IllegalArgumentException("At least one valid phone number is required.");
+
+        String before = String.join(", ", getAllLeadPhoneNumbers(lead));
+        lead.setMobile(normalized.get(0));
+        lead.setPhoneNumber(normalized.size() > 1 ? normalized.get(1) : null);
+        lead.setAdditionalMobiles(normalized.size() > 2
+                ? new ArrayList<>(normalized.subList(2, normalized.size()))
+                : new ArrayList<>());
+
+        // Keep existing Excel phone columns in sync so old imported values do not
+        // reappear in the Call Panel after a number is edited.
+        if (lead.getExcelData() != null) {
+            int phoneIndex = 0;
+            for (Map.Entry<String, Object> entry : lead.getExcelData().entrySet()) {
+                String key = entry.getKey() == null ? "" : entry.getKey().toLowerCase();
+                boolean phoneColumn = (key.contains("mobile") || key.contains("phone")
+                        || key.contains("contact") || key.contains("whatsapp")
+                        || key.contains("telephone") || key.contains("tel"))
+                        && !key.contains("follow") && !key.contains("duration");
+                if (phoneColumn) {
+                    entry.setValue(phoneIndex < normalized.size() ? normalized.get(phoneIndex++) : "");
+                }
+            }
+        }
+
+        lead.setUpdatedAt(new Date());
+        Authentication auth = SecurityContextHolder.getContext().getAuthentication();
+        String username = currentUsernameOr("System");
+        recordActivity(lead, "PHONE_NUMBERS_UPDATED",
+                isAdmin(auth) ? "Admin" : (isTelecaller(auth) ? "Telecaller" : "System"),
+                "Lead phone numbers updated", "phoneNumbers", before,
+                String.join(", ", normalized), "Phone numbers updated from Call Panel", username);
+        return convertToResponse(leadRepository.save(lead));
+    }
+
+    private List<String> getAllLeadPhoneNumbers(Lead lead) {
+        List<String> values = new ArrayList<>();
+        if (lead.getMobile() != null && !lead.getMobile().isBlank()) values.add(lead.getMobile());
+        if (lead.getPhoneNumber() != null && !lead.getPhoneNumber().isBlank()) values.add(lead.getPhoneNumber());
+        if (lead.getAdditionalMobiles() != null) values.addAll(lead.getAdditionalMobiles());
+        return values;
+    }
+
     // ===================== UPDATE LEAD =====================
     public LeadResponse updateLead(String leadId, LeadRequest request) {
         Lead lead = leadRepository.findByLeadId(leadId)
@@ -936,6 +1004,7 @@ public class LeadService {
         response.setName(lead.getName());
         response.setMobile(lead.getMobile());
         response.setPhoneNumber(lead.getPhoneNumber());
+        response.setAdditionalMobiles(lead.getAdditionalMobiles());
         response.setEmail(lead.getEmail());
         response.setCategory(lead.getCategory());
         response.setCampaign(lead.getCampaign());

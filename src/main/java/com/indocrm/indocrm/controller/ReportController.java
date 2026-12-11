@@ -25,29 +25,38 @@ public class ReportController {
     @GetMapping("/mine")
     @PreAuthorize("hasRole('TELECALLER')")
     public Map<String, Object> mine(
-            @RequestParam(defaultValue = "MONTH") String period) {
-        return reportService.myReport(period);
+            @RequestParam(defaultValue = "MONTH") String period,
+            @RequestParam(required = false) String from,
+            @RequestParam(required = false) String to) {
+        return reportService.myReport(period, from, to);
     }
 
     @GetMapping("/overall")
     @PreAuthorize("hasAnyRole('SUPER_ADMIN','ADMIN')")
     public Map<String, Object> overall(
-            @RequestParam(defaultValue = "MONTH") String period) {
-        return reportService.overallReport(period);
+            @RequestParam(defaultValue = "MONTH") String period,
+            @RequestParam(required = false) String from,
+            @RequestParam(required = false) String to) {
+        return reportService.overallReport(period, from, to);
     }
 
     @GetMapping("/telecallers")
     @PreAuthorize("hasAnyRole('SUPER_ADMIN','ADMIN')")
     public List<Map<String, Object>> telecallers(
-            @RequestParam(defaultValue = "MONTH") String period) {
-        return reportService.telecallerReports(period);
+            @RequestParam(defaultValue = "MONTH") String period,
+            @RequestParam(required = false) String from,
+            @RequestParam(required = false) String to) {
+        return reportService.telecallerReports(period, from, to);
     }
 
     @GetMapping("/telecallers/{username}")
     @PreAuthorize("hasAnyRole('SUPER_ADMIN','ADMIN')")
     public Map<String, Object> telecaller(
             @PathVariable String username,
-            @RequestParam(defaultValue = "MONTH") String period) {
-        return reportService.telecallerReport(username, period);
+            @RequestParam(defaultValue = "MONTH") String period,
+            @RequestParam(required = false) String from,
+            @RequestParam(required = false) String to) {
+        return reportService.telecallerReport(username, period, from, to);
     }
 }
+

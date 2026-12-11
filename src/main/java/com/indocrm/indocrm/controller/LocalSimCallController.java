@@ -16,8 +16,10 @@ import java.util.Map;
 public class LocalSimCallController {
 
     private final LocalSimCallService localSimCallService;
+    private final com.indocrm.indocrm.service.IncomingDispositionService incomingDisposition;
 
-    public LocalSimCallController(LocalSimCallService localSimCallService) {
+    public LocalSimCallController(LocalSimCallService localSimCallService, com.indocrm.indocrm.service.IncomingDispositionService incomingDisposition) {
+        this.incomingDisposition = incomingDisposition;
         this.localSimCallService = localSimCallService;
     }
 
@@ -70,6 +72,51 @@ public class LocalSimCallController {
             return ResponseEntity.status(HttpStatus.INTERNAL_SERVER_ERROR)
                     .body(Map.of("message", "Could not create local SIM command."));
         }
+    }
+
+    @PostMapping("/bridge/incoming")
+    public ResponseEntity<?> registerIncoming(@RequestBody Map<String, Object> request) {
+        if (!isBridge(auth())) return ResponseEntity.status(HttpStatus.FORBIDDEN).build();
+        try {
+            return ResponseEntity.ok(localSimCallService.registerIncoming(request));
+        } catch (IllegalArgumentException ex) {
+            return ResponseEntity.badRequest().body(Map.of("message", ex.getMessage()));
+        }
+    }
+
+    @GetMapping("/recording/active")
+    public ResponseEntity<?> activeRecordingCall() {
+        String user = crmUser(auth());
+        if (user == null) return ResponseEntity.status(HttpStatus.UNAUTHORIZED).build();
+        return ResponseEntity.ok(localSimCallService.activeRecordingCall(user));
+    }
+
+    @GetMapping("/incoming/active")
+    public ResponseEntity<?> activeIncoming() {
+        String user = crmUser(auth());
+        if (user == null) return ResponseEntity.status(HttpStatus.UNAUTHORIZED).build();
+        return ResponseEntity.ok(localSimCallService.activeIncoming(user));
+    }
+
+    @GetMapping("/incoming/pending")
+    public ResponseEntity<?> pendingIncoming() {
+        String user = crmUser(auth());
+        if (user == null) return ResponseEntity.status(HttpStatus.UNAUTHORIZED).build();
+        return ResponseEntity.ok(incomingDisposition.pending(user));
+    }
+
+    @GetMapping("/incoming/history")
+    public ResponseEntity<?> incomingHistory() {
+        String user = crmUser(auth());
+        if (user == null) return ResponseEntity.status(HttpStatus.UNAUTHORIZED).build();
+        return ResponseEntity.ok(incomingDisposition.history(user));
+    }
+
+    @PostMapping("/incoming/{requestId}/disposition")
+    public ResponseEntity<?> saveIncoming(@PathVariable String requestId, @RequestBody Map<String,Object> data) {
+        String user = crmUser(auth());
+        if (user == null) return ResponseEntity.status(HttpStatus.UNAUTHORIZED).build();
+        return ResponseEntity.ok(incomingDisposition.save(user, requestId, data));
     }
 
     /** GET /api/local-sim/calls/companion-status[?agentUsername=] */
@@ -127,6 +174,8 @@ private static boolean parseBool(String raw, boolean fallback) {
         if (request != null && request.get("duration") instanceof Number) {
             duration = ((Number) request.get("duration")).intValue();
         }
+        // exact = the duration was read from the phone's own call log (0 there really means "not answered")
+        boolean exact = request != null && Boolean.TRUE.equals(request.get("exact"));
 
         try {
             Map<String, Object> existing = localSimCallService.getCommand(requestId);
@@ -134,7 +183,7 @@ private static boolean parseBool(String raw, boolean fallback) {
                 return ResponseEntity.status(HttpStatus.NOT_FOUND).body(Map.of("message", "Command not found."));
             }
 
-            Map<String, Object> updated = localSimCallService.updateStatus(requestId, status, message, duration);
+            Map<String, Object> updated = localSimCallService.updateStatus(requestId, status, message, duration, exact);
             if (updated.isEmpty()) {
                 return ResponseEntity.status(HttpStatus.NOT_FOUND).body(Map.of("message", "Command not found."));
             }
@@ -151,3 +200,4 @@ private static boolean parseBool(String raw, boolean fallback) {
         return a.getName().equalsIgnoreCase(String.valueOf(command.get("agentUsername")));
     }
 }
+

@@ -38,4 +38,9 @@ public interface CallRepository extends MongoRepository<Call, String> {
     long countByAgentUsernameAndOutcome(String agentUsername, String outcome);
     
     long countByAgentUsernameAndStartedAtBetween(String agentUsername, Date start, Date end);
+
+    /** Same as findByAgentUsernameAndStartedAtBetween but the username match ignores upper/lower case. */
+    @Query("{ 'agentUsername': { $regex: ?0, $options: 'i' }, 'startedAt': { $gte: ?1, $lte: ?2 } }")
+    List<Call> findByAgentUsernameRegexAndStartedAtBetween(String agentUsernameRegex, Date start, Date end);
 }
+

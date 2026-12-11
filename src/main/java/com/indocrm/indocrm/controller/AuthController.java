@@ -10,6 +10,7 @@ import com.indocrm.indocrm.model.User;
 import com.indocrm.indocrm.repository.TelecallerRepository;
 import com.indocrm.indocrm.repository.UserRepository;
 import com.indocrm.indocrm.security.JwtUtil;
+import com.indocrm.indocrm.security.RoleUtil;
 import com.indocrm.indocrm.service.AttendanceService;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -67,7 +68,8 @@ public class AuthController {
     }
 
     @PostMapping("/login")
-    public ResponseEntity<?> login(@RequestBody AuthRequest request) {
+    public ResponseEntity<?> login(@RequestBody AuthRequest request,
+                                   @RequestHeader(value = "X-Client-App", required = false) String clientApp) {
 
         // Usernames are stored trimmed; a stray space typed/pasted in the login box
         // used to make a correct login fail.
@@ -110,6 +112,15 @@ public class AuthController {
             telecaller = telecallerRepository.findByUsername(username).orElse(null);
         }
 
+        // The mobile app sends X-Client-App: mobile. It is only for Marketing Executives
+        // created by the Super Admin; Telecallers, Sales Managers and admins are refused.
+        final boolean mobileClient = "mobile".equalsIgnoreCase(clientApp);
+        if (mobileClient && !"MARKETING_EXECUTIVE".equals(RoleUtil.normalize(role, ""))) {
+            log.warn("Mobile login refused for '{}': role '{}' is not Marketing Executive", username, role);
+            return fail(HttpStatus.FORBIDDEN,
+                    "Access denied. Only Marketing Executive accounts can log in to the mobile app.");
+        }
+
         AuthResponse response = new AuthResponse();
         response.setToken(jwt);
         response.setUsername(userDetails.getUsername());
@@ -121,7 +132,7 @@ public class AuthController {
             // Login is also the attendance check-in event. It must NEVER block the login
             // itself - a failure here used to turn a correct password into a failed login.
             try {
-                attendanceService.login(telecaller.getUsername(), null, null);
+                if (!mobileClient) attendanceService.login(telecaller.getUsername(), null, null);
             } catch (Exception ex) {
                 log.error("Attendance check-in failed for '{}' (login still allowed): {}",
                         username, ex.getMessage());

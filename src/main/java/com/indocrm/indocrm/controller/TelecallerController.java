@@ -2,6 +2,14 @@
 
 package com.indocrm.indocrm.controller;
 
+import java.time.DayOfWeek;
+import java.time.LocalDate;
+import java.time.ZoneId;
+import java.time.ZonedDateTime;
+import java.time.temporal.TemporalAdjusters;
+import java.util.ArrayList;
+import java.util.Date;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 
@@ -19,9 +27,12 @@ import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.PutMapping;
 import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestMapping;
+import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.RestController;
 
+import com.indocrm.indocrm.dto.CallStatsResponse;
 import com.indocrm.indocrm.model.Telecaller;
+import com.indocrm.indocrm.service.CallService;
 import com.indocrm.indocrm.service.TelecallerService;
 
 @RestController
@@ -30,6 +41,115 @@ public class TelecallerController {
 
     @Autowired
     private TelecallerService telecallerService;
+
+    @Autowired
+    private CallService callService;
+
+    private static final ZoneId IST = ZoneId.of("Asia/Kolkata");
+
+    // ═══════════════════════════════════════════════════════════
+    // Call performance (Super Admin -> Telecallers -> Performance)
+    //   period = today | week | month | year   (Indian time; week starts Monday)
+    //   Range is [start of period, now]. Calls are matched by the telecaller's
+    //   username, which is what every call record stores as agentUsername.
+    // ═══════════════════════════════════════════════════════════
+
+    /** Start of the period in IST, or null if the period is not recognised. */
+    private static ZonedDateTime periodStart(String period, ZonedDateTime now) {
+        LocalDate today = now.toLocalDate();
+        LocalDate from = switch (period == null ? "" : period.trim().toLowerCase()) {
+            case "today" -> today;
+            case "week"  -> today.with(TemporalAdjusters.previousOrSame(DayOfWeek.MONDAY));
+            case "month" -> today.withDayOfMonth(1);
+            case "year"  -> today.withDayOfYear(1);
+            default -> null;
+        };
+        return from == null ? null : from.atStartOfDay(IST);
+    }
+
+    private static Map<String, Object> toPerformance(Telecaller t, CallStatsResponse s,
+                                                     String period, ZonedDateTime from, ZonedDateTime to) {
+        Map<String, Object> m = new LinkedHashMap<>();
+        m.put("telecallerId", t.getId());
+        m.put("employeeId", t.getEmployeeId());
+        m.put("username", t.getUsername());
+        m.put("fullName", t.getFullName());
+        m.put("districts", t.getDistricts());
+        m.put("period", period == null ? "custom" : period.trim().toLowerCase());
+        m.put("from", from.toInstant().toString());
+        m.put("to", to.toInstant().toString());
+        m.put("totalCalls", s == null ? 0 : s.getTotalCalls());
+        m.put("answered", s == null ? 0 : s.getAnswered());
+        m.put("interested", s == null ? 0 : s.getInterested());
+        m.put("notAnswered", s == null ? 0 : s.getNotAnswered());
+        m.put("talkSecs", s == null ? 0 : s.getTalkSecs());
+        return m;
+    }
+
+    /**
+     * All telecallers, computed from a single query.
+     *   ?period=today|week|month|year          (default today)
+     *   ?from=yyyy-MM-dd[&to=yyyy-MM-dd]       a picked date / date range wins over the period (Indian time)
+     */
+    @GetMapping("/call-performance")
+    @PreAuthorize("hasAnyRole('ADMIN', 'SUPER_ADMIN')")
+    public ResponseEntity<?> getAllCallPerformance(@RequestParam(defaultValue = "today") String period,
+                                                   @RequestParam(required = false) String from,
+                                                   @RequestParam(required = false) String to) {
+        ZonedDateTime[] r = resolveWindow(period, from, to);
+        if (r == null) {
+            return ResponseEntity.badRequest().body(Map.of("error",
+                    "period must be today, week, month or year, or pass from=yyyy-MM-dd (&to=yyyy-MM-dd)"));
+        }
+        String label = (from != null && !from.isBlank()) ? "custom" : period;
+        Map<String, CallStatsResponse> byAgent =
+                callService.getCallStatsByAgentBetween(Date.from(r[0].toInstant()), Date.from(r[1].toInstant()));
+
+        List<Map<String, Object>> result = new ArrayList<>();
+        for (Telecaller t : telecallerService.getAllTelecallers()) {
+            CallStatsResponse s = t.getUsername() == null ? null : byAgent.get(t.getUsername().trim().toLowerCase());
+            result.add(toPerformance(t, s, label, r[0], r[1]));
+        }
+        return ResponseEntity.ok(result);
+    }
+
+    /** One telecaller. Same filters as above. */
+    @GetMapping("/{id}/call-performance")
+    @PreAuthorize("hasAnyRole('ADMIN', 'SUPER_ADMIN')")
+    public ResponseEntity<?> getCallPerformance(@PathVariable String id,
+                                                @RequestParam(defaultValue = "today") String period,
+                                                @RequestParam(required = false) String from,
+                                                @RequestParam(required = false) String to) {
+        ZonedDateTime[] r = resolveWindow(period, from, to);
+        if (r == null) {
+            return ResponseEntity.badRequest().body(Map.of("error",
+                    "period must be today, week, month or year, or pass from=yyyy-MM-dd (&to=yyyy-MM-dd)"));
+        }
+        String label = (from != null && !from.isBlank()) ? "custom" : period;
+        return telecallerService.getTelecallerById(id)
+                .<ResponseEntity<?>>map(t -> ResponseEntity.ok(toPerformance(t,
+                        callService.getCallStatsBetween(t.getUsername(),
+                                Date.from(r[0].toInstant()), Date.from(r[1].toInstant())),
+                        label, r[0], r[1])))
+                .orElse(ResponseEntity.notFound().build());
+    }
+
+    /** [start, end] for ?period= or ?from=&to= (IST). null when the input is invalid. */
+    private static ZonedDateTime[] resolveWindow(String period, String from, String to) {
+        ZonedDateTime now = ZonedDateTime.now(IST);
+        if (from != null && !from.isBlank()) {
+            try {
+                LocalDate f = LocalDate.parse(from.trim());
+                LocalDate t = (to == null || to.isBlank()) ? f : LocalDate.parse(to.trim());
+                if (t.isBefore(f)) { LocalDate x = f; f = t; t = x; }
+                return new ZonedDateTime[] { f.atStartOfDay(IST), t.plusDays(1).atStartOfDay(IST).minusNanos(1_000_000) };
+            } catch (java.time.format.DateTimeParseException ex) {
+                return null;
+            }
+        }
+        ZonedDateTime start = periodStart(period, now);
+        return start == null ? null : new ZonedDateTime[] { start, now };
+    }
 
     // NEW: self-service profile lookup for the currently logged-in telecaller.
     // Unlike the other endpoints here (which are for admins managing telecallers),
@@ -151,4 +271,5 @@ public class TelecallerController {
         return ResponseEntity.ok(updated);
     }
 }
+
 

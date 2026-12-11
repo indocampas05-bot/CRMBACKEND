@@ -72,6 +72,15 @@ public class LeadController {
         return ResponseEntity.ok(response);
     }
 
+    // Update all contact numbers on an existing lead. Does not create a new lead.
+    @PutMapping("/{leadId}/phone-numbers")
+    public ResponseEntity<LeadResponse> updatePhoneNumbers(
+            @PathVariable String leadId,
+            @RequestBody Map<String, List<String>> body) {
+        List<String> numbers = body == null ? null : body.get("phoneNumbers");
+        return ResponseEntity.ok(leadService.updatePhoneNumbers(leadId, numbers));
+    }
+
     // ============================================================
     // ADD NEXT TELECALLER UPDATE (UPn) - atomic, saved in MongoDB
     // ============================================================

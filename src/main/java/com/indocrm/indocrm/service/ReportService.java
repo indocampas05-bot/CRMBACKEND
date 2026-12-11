@@ -35,27 +35,27 @@ public class ReportService {
         this.telecallerRepository = telecallerRepository;
     }
 
-    public Map<String, Object> myReport(String period) {
+    public Map<String, Object> myReport(String period, String from, String to) {
         Authentication auth = authentication();
         requireRole("ROLE_TELECALLER");
-        return buildReport(auth.getName(), period);
+        return buildReport(auth.getName(), period, from, to);
     }
 
-    public Map<String, Object> overallReport(String period) {
+    public Map<String, Object> overallReport(String period, String from, String to) {
         requireAdmin();
-        return buildReport(null, period);
+        return buildReport(null, period, from, to);
     }
 
     @SuppressWarnings("unchecked")
 
-    public List<Map<String, Object>> telecallerReports(String period) {
+    public List<Map<String, Object>> telecallerReports(String period, String from, String to) {
         requireAdmin();
 
         return telecallerRepository.findAll().stream()
                 .filter(tc -> tc.isEnabled())
                 .filter(tc -> tc.getUsername() != null && !tc.getUsername().isBlank())
                 .map(tc -> {
-                    Map<String, Object> report = buildReport(tc.getUsername(), period);
+                    Map<String, Object> report = buildReport(tc.getUsername(), period, from, to);
                     Map<String, Object> row = new LinkedHashMap<>();
                     row.put("id", tc.getId());
                     row.put("employeeId", tc.getEmployeeId());
@@ -87,7 +87,7 @@ public class ReportService {
                 .collect(Collectors.toList());
     }
 
-    public Map<String, Object> telecallerReport(String username, String period) {
+    public Map<String, Object> telecallerReport(String username, String period, String from, String to) {
         requireAdmin();
 
         if (username == null || username.isBlank()) {
@@ -98,11 +98,11 @@ public class ReportService {
             throw new IllegalArgumentException("Telecaller not found");
         }
 
-        return buildReport(username, period);
+        return buildReport(username, period, from, to);
     }
 
-    private Map<String, Object> buildReport(String username, String period) {
-        Range range = resolveRange(period);
+    private Map<String, Object> buildReport(String username, String period, String from, String to) {
+        Range range = resolveRange(period, from, to);
 
         List<Lead> allLeads = leadRepository.findAll();
         List<Call> allCalls = callRepository.findAll();
@@ -139,6 +139,9 @@ public class ReportService {
                 .filter(lead -> "INTERESTED".equalsIgnoreCase(safe(lead.getStatus())))
                 .count();
 
+        // same rule as CallService.buildStats: answered = talk time > 0; failed/cancelled/outcome_only are not calls
+        calls = calls.stream().filter(this::isRealCall).collect(Collectors.toList());
+        todayCalls = todayCalls.stream().filter(this::isRealCall).collect(Collectors.toList());
         long connected = calls.stream().filter(this::isConnected).count();
         long missed = Math.max(0, calls.size() - connected);
 
@@ -164,7 +167,7 @@ public class ReportService {
                 .filter(c -> containsIgnoreCase(c.getOutcome(), "follow"))
                 .count());
         today.put("interestedLeads", todayCalls.stream()
-                .filter(c -> containsIgnoreCase(c.getOutcome(), "interest"))
+                .filter(c -> "Interested".equalsIgnoreCase(safe(c.getOutcome()).trim())) // "Not Interested" also contains "interest"
                 .count());
 
         Map<String, Long> statusCounts = allAssignedLeads.stream()
@@ -212,7 +215,9 @@ public class ReportService {
         Map<String, Object> result = new LinkedHashMap<>();
         result.put("scope", username == null ? "ALL_TELECALLERS" : "TELECALLER");
         result.put("username", username);
-        result.put("period", normalizePeriod(period));
+        result.put("period", (from != null && !from.isBlank()) ? "CUSTOM" : normalizePeriod(period));
+        result.put("from", range.start == null ? null : range.start.toInstant().toString());
+        result.put("to", range.end == null ? null : range.end.toInstant().toString());
         result.put("generatedAt", Instant.now().toString());
         result.put("summary", summary);
         result.put("today", today);
@@ -243,33 +248,51 @@ public class ReportService {
         if (!allowed) throw new AccessDeniedException("Only Super Admin/Admin can access this report");
     }
 
-    private Range resolveRange(String rawPeriod) {
-        String period = normalizePeriod(rawPeriod);
-        ZoneId zone = ZoneId.systemDefault();
-        ZonedDateTime now = ZonedDateTime.now(zone);
-        ZonedDateTime start;
+    private static final ZoneId IST = ZoneId.of("Asia/Kolkata");
 
+    /** from/to (yyyy-MM-dd, Indian time) win over the period. WEEK starts Monday, MONTH on the 1st, YEAR on 1 Jan. */
+    private Range resolveRange(String rawPeriod, String from, String to) {
+        ZonedDateTime now = ZonedDateTime.now(IST);
+
+        if (from != null && !from.isBlank()) {
+            java.time.LocalDate f;
+            java.time.LocalDate t;
+            try {
+                f = java.time.LocalDate.parse(from.trim());
+                t = (to == null || to.isBlank()) ? f : java.time.LocalDate.parse(to.trim());
+            } catch (java.time.format.DateTimeParseException ex) {
+                throw new IllegalArgumentException("Use dates like 2026-12-31 (yyyy-MM-dd)");
+            }
+            if (t.isBefore(f)) { java.time.LocalDate x = f; f = t; t = x; }
+            return new Range(Date.from(f.atStartOfDay(IST).toInstant()),
+                    Date.from(t.plusDays(1).atStartOfDay(IST).toInstant()));
+        }
+
+        String period = normalizePeriod(rawPeriod);
+        java.time.LocalDate today = now.toLocalDate();
+        java.time.LocalDate startDay;
         switch (period) {
             case "TODAY":
-                start = now.toLocalDate().atStartOfDay(zone);
+                startDay = today;
                 break;
             case "WEEK":
-                start = now.minusDays(6).toLocalDate().atStartOfDay(zone);
+                startDay = today.with(java.time.temporal.TemporalAdjusters.previousOrSame(java.time.DayOfWeek.MONDAY));
                 break;
             case "MONTH":
-                start = now.minusDays(29).toLocalDate().atStartOfDay(zone);
+                startDay = today.withDayOfMonth(1);
+                break;
+            case "YEAR":
+                startDay = today.withDayOfYear(1);
                 break;
             case "ALL":
             default:
                 return new Range(null, null);
         }
-
-        return new Range(Date.from(start.toInstant()), Date.from(now.plusSeconds(1).toInstant()));
+        return new Range(Date.from(startDay.atStartOfDay(IST).toInstant()), Date.from(now.plusSeconds(1).toInstant()));
     }
 
     private Range todayRange() {
-        ZoneId zone = ZoneId.systemDefault();
-        ZonedDateTime start = ZonedDateTime.now(zone).toLocalDate().atStartOfDay(zone);
+        ZonedDateTime start = ZonedDateTime.now(IST).toLocalDate().atStartOfDay(IST);
         return new Range(Date.from(start.toInstant()), Date.from(start.plusDays(1).toInstant()));
     }
 
@@ -278,6 +301,7 @@ public class ReportService {
         String normalized = value.trim().toUpperCase().replace(" ", "_");
         if ("THIS_WEEK".equals(normalized) || "WEEK".equals(normalized)) return "WEEK";
         if ("THIS_MONTH".equals(normalized) || "MONTH".equals(normalized)) return "MONTH";
+        if ("THIS_YEAR".equals(normalized) || "YEAR".equals(normalized)) return "YEAR";
         if ("TODAY".equals(normalized)) return "TODAY";
         if ("ALL".equals(normalized) || "ALL_TIME".equals(normalized)) return "ALL";
         return "MONTH";
@@ -295,15 +319,17 @@ public class ReportService {
         return call.getUpdatedAt();
     }
 
-    private boolean isConnected(Call call) {
+    /** A call that really happened: not a lead update (outcome_only) and not a call the phone never dialled. */
+    private boolean isRealCall(Call call) {
         String status = safe(call.getCallStatus()).toLowerCase();
-        String outcome = safe(call.getOutcome()).toLowerCase();
-        return status.contains("connected")
-                || status.contains("completed")
-                || status.contains("answered")
-                || outcome.contains("connected")
-                || outcome.contains("interested")
-                || outcome.contains("follow");
+        return !(status.equals("outcome_only") || status.equals("failed") || status.equals("cancelled"));
+    }
+
+    /** Answered = the client talked (duration > 0) or the call is marked connected. */
+    private boolean isConnected(Call call) {
+        int secs = call.getDuration() == null ? 0 : call.getDuration();
+        String status = safe(call.getCallStatus()).toLowerCase();
+        return secs > 0 || status.equals("connected");
     }
 
     private boolean containsIgnoreCase(String value, String expected) {
@@ -325,7 +351,7 @@ public class ReportService {
 
     private String dayKey(Date date) {
         if (date == null) return "Unknown";
-        return date.toInstant().atZone(ZoneId.systemDefault()).toLocalDate().toString();
+        return date.toInstant().atZone(IST).toLocalDate().toString();
     }
 
     private Map<String, Object> mapOf(String key1, Object value1, String key2, Object value2) {
@@ -345,3 +371,5 @@ public class ReportService {
         }
     }
 }
+
+

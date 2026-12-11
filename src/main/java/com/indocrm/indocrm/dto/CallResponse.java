@@ -7,6 +7,12 @@ import java.util.List;
 
 public class CallResponse {
     private String id;
+    private String direction;
+    private Boolean incomingDispositionSaved;
+    public String getDirection() { return direction; }
+    public void setDirection(String direction) { this.direction = direction; }
+    public Boolean getIncomingDispositionSaved() { return incomingDispositionSaved; }
+    public void setIncomingDispositionSaved(Boolean saved) { this.incomingDispositionSaved = saved; }
     private String leadId;
     private String leadName;
     private String leadMobile;
