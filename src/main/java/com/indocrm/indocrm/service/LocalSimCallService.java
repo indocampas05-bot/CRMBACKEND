@@ -607,7 +607,7 @@ public class LocalSimCallService {
      */
     private void persistFinalCall(Map<String, Object> c, String status, int secs) {
         if (Set.of("DIAL", "INCOMING").contains(read(c, "action")))
-            recordingEvent(() -> recordings.ended(read(c, "requestId"), status, secs));
+            recordingEvent(() -> { recordings.register(c); recordings.ended(read(c, "requestId"), status, secs); });
         try {
             if ("INCOMING".equals(read(c, "action"))) {
                 c.put("incomingPersisted", false);

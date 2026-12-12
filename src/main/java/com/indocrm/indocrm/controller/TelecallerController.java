@@ -107,7 +107,7 @@ public class TelecallerController {
 
         List<Map<String, Object>> result = new ArrayList<>();
         for (Telecaller t : telecallerService.getAllTelecallers()) {
-            CallStatsResponse s = t.getUsername() == null ? null : byAgent.get(t.getUsername().trim().toLowerCase());
+            CallStatsResponse s = t.getUsername() == null ? null : byAgent.get(t.getUsername());
             result.add(toPerformance(t, s, label, r[0], r[1]));
         }
         return ResponseEntity.ok(result);

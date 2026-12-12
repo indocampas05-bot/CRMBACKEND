@@ -27,10 +27,10 @@ public interface CallRepository extends MongoRepository<Call, String> {
     
     List<Call> findByOutcome(String outcome);
     
-    @Query("{ 'startedAt': { $gte: ?0, $lte: ?1 } }")
+    @Query("{ $or: [ { 'startedAt': { $gte: ?0, $lte: ?1 } }, { 'startedAt': null, 'createdAt': { $gte: ?0, $lte: ?1 } } ] }")
     List<Call> findByStartedAtBetween(Date start, Date end);
     
-    @Query("{ 'agentUsername': ?0, 'startedAt': { $gte: ?1, $lte: ?2 } }")
+    @Query("{ 'agentUsername': ?0, $or: [ { 'startedAt': { $gte: ?1, $lte: ?2 } }, { 'startedAt': null, 'createdAt': { $gte: ?1, $lte: ?2 } } ] }")
     List<Call> findByAgentUsernameAndStartedAtBetween(String agentUsername, Date start, Date end);
     
     long countByAgentUsernameAndCallStatus(String agentUsername, String callStatus);

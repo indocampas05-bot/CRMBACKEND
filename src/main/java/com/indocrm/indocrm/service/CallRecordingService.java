@@ -1,6 +1,10 @@
 package com.indocrm.indocrm.service;
 
 import com.mongodb.client.gridfs.model.GridFSFile;
+import com.indocrm.indocrm.model.Call;
+import java.nio.ByteBuffer;
+import java.nio.ByteOrder;
+import java.util.HashMap;
 import org.bson.Document;
 import org.bson.types.ObjectId;
 import org.springframework.data.domain.Sort;
@@ -117,12 +121,26 @@ public class CallRecordingService {
             throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Expected a WAV file, up to 100 MiB");
 
         try (BufferedInputStream stream = new BufferedInputStream(audio.getInputStream())) {
-            stream.mark(12);
-            byte[] h = stream.readNBytes(12);
+            stream.mark(44);
+            byte[] h = stream.readNBytes(44);
             stream.reset();
-            if (h.length != 12 || h[0] != 'R' || h[1] != 'I' || h[2] != 'F' || h[3] != 'F'
+            if (h.length != 44 || h[0] != 'R' || h[1] != 'I' || h[2] != 'F' || h[3] != 'F'
                     || h[8] != 'W' || h[9] != 'A' || h[10] != 'V' || h[11] != 'E')
                 throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Invalid WAV header");
+
+            // Accept only the exact stereo PCM layout produced by the CRM encoder.
+            ByteBuffer wav = ByteBuffer.wrap(h).order(ByteOrder.LITTLE_ENDIAN);
+            long dataBytes = Integer.toUnsignedLong(wav.getInt(40));
+            int rate = wav.getInt(24);
+            if (wav.getInt(12) != 0x20746d66 || wav.getInt(16) != 16 ||
+                wav.getShort(20) != 1 || wav.getShort(22) != 2 ||
+                rate < 8000 || rate > 48000 || wav.getInt(28) != rate * 4 ||
+                wav.getShort(32) != 4 || wav.getShort(34) != 16 ||
+                wav.getInt(36) != 0x61746164 || dataBytes == 0 || dataBytes % 4 != 0 ||
+                dataBytes + 44 != audio.getSize() ||
+                Integer.toUnsignedLong(wav.getInt(4)) + 8 != audio.getSize())
+                throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Invalid stereo PCM WAV length or format");
+            long audioDurationMs = dataBytes * 1000L / (rate * 4L);
 
             var claim = mongo.updateFirst(Query.query(owner(id, username)
                     .and("recordingStatus").is("AWAITING_UPLOAD")
@@ -137,7 +155,7 @@ public class CallRecordingService {
             ObjectId fileId;
             try {
                 fileId = grid.store(stream, id + ".wav", "audio/wav",
-                        new Document("requestId", id));
+                        new Document("requestId", id).append("agentUsername", username));
             } catch (RuntimeException failure) {
                 mongo.updateFirst(Query.query(Criteria.where("_id").is(id).and("recordingStatus").is("UPLOADING")),
                     new Update().set("recordingStatus", "AWAITING_UPLOAD").unset("uploadStartedAt"), COLLECTION);
@@ -149,6 +167,7 @@ public class CallRecordingService {
                     .and("recordingStatus").is("UPLOADING")),
                 new Update().set("recordingStatus", "READY").set("gridFsId", fileId)
                     .set("mimeType", "audio/wav").set("sizeBytes", audio.getSize())
+                    .set("audioDurationMs", audioDurationMs).set("channels", 2).set("sampleRate", rate)
                     .set("uploadedAt", new Date()).unset("uploadStartedAt"), COLLECTION);
             if (complete.getMatchedCount() == 0)
                 throw new ResponseStatusException(HttpStatus.CONFLICT, "Upload needs reconciliation");
@@ -163,7 +182,28 @@ public class CallRecordingService {
         q.with(Sort.by(Sort.Order.desc("createdAt"), Sort.Order.desc("_id")));
         q.skip((long) Math.max(0, page) * size).limit(size);
         q.fields().exclude("gridFsId");
-        return mongo.find(q, Document.class, COLLECTION);
+        List<Document> rows = mongo.find(q, Document.class, COLLECTION);
+        // Canonical history holds the latest phone duration and disposition. Do not
+        // mix another account's details, even if old data has a duplicate request ID.
+        List<String> ids = rows.stream().map(d -> d.getString("_id")).toList();
+        if (ids.isEmpty()) return rows;
+        Map<String, Call> history = new HashMap<>();
+        for (Call call : mongo.find(Query.query(Criteria.where("requestId").in(ids)), Call.class)) {
+            history.putIfAbsent(call.getAgentUsername() + "|" + call.getRequestId(), call);
+        }
+        for (Document row : rows) {
+            Call call = history.get(row.getString("agentUsername") + "|" + row.getString("_id"));
+            if (call == null) continue;
+            if (call.getLeadName() != null && !call.getLeadName().isBlank()) row.put("leadName", call.getLeadName());
+            if (call.getLeadMobile() != null && !call.getLeadMobile().isBlank()) row.put("leadMobile", call.getLeadMobile());
+            row.put("contactPerson", call.getContactPerson());
+            row.put("outcome", call.getOutcome());
+            if (call.getDuration() != null && Boolean.TRUE.equals(call.getServerFinalized())) {
+                row.put("duration", call.getDuration());
+                row.put("callStatus", call.getCallStatus());
+            }
+        }
+        return rows;
     }
 
     public GridFSFile readyFile(String id) {

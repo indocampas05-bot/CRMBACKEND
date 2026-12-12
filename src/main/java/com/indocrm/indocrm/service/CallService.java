@@ -306,8 +306,8 @@ public class CallService {
     public Map<String, CallStatsResponse> getCallStatsByAgentBetween(Date start, Date end) {
         Map<String, List<Call>> byAgent = callRepository.findByStartedAtBetween(start, end).stream()
                 .filter(c -> c.getAgentUsername() != null && !c.getAgentUsername().isBlank())
-                // the key is lower-case: "Priya" in the telecaller list and "priya" in the login are the same person
-                .collect(Collectors.groupingBy(c -> c.getAgentUsername().trim().toLowerCase()));
+                // Canonical login username: never combine separate accounts.
+                .collect(Collectors.groupingBy(c -> c.getAgentUsername()));
         Map<String, CallStatsResponse> result = new HashMap<>();
         byAgent.forEach((username, list) -> result.put(username, buildStats(list)));
         return result;
@@ -324,17 +324,16 @@ public class CallService {
      *  - failed / cancelled = the phone never dialled: not counted at all.
      *  - Talk time     = sum of durations of answered calls only.
      */
-    /** Calls of one telecaller in [start, end]; the username match ignores upper/lower case. */
+    /** Calls of one telecaller in [start, end]; the canonical username must match exactly. */
     private List<Call> callsOfAgentBetween(String agentUsername, Date start, Date end) {
-        String regex = "^" + java.util.regex.Pattern.quote(agentUsername.trim()) + "$";
-        return callRepository.findByAgentUsernameRegexAndStartedAtBetween(regex, start, end);
+        return callRepository.findByAgentUsernameAndStartedAtBetween(agentUsername, start, end);
     }
 
     /** The telecaller's latest real call to this lead (last 12 hours) that has no outcome yet. */
     private Call findRecentCallWithoutOutcome(String leadId, String agentUsername) {
         long since = System.currentTimeMillis() - 12L * 3600_000L;
         return callRepository.findByLeadId(leadId).stream()
-                .filter(c -> agentUsername == null || agentUsername.equalsIgnoreCase(c.getAgentUsername()))
+                .filter(c -> agentUsername == null || agentUsername.equals(c.getAgentUsername()))
                 .filter(c -> c.getOutcome() == null || c.getOutcome().isBlank())
                 .filter(c -> {
                     String st = c.getCallStatus() == null ? "" : c.getCallStatus().toLowerCase();

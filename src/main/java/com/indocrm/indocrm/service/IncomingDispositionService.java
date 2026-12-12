@@ -76,11 +76,6 @@ public class IncomingDispositionService {
             .set("updatedAt",now).setOnInsert("startedAt",started).setOnInsert("createdAt",started)
             .setOnInsert("endedAt",now).setOnInsert("incomingDispositionSaved",false);
         mongo.upsert(Query.query(Criteria.where("_id").is(rowId)),u,Call.class);
-        // Metadata only. Never claim audio was captured. Preserve any actual recording already present.
-        mongo.upsert(Query.query(Criteria.where("_id").is(id)),
-            new Update().set("agentUsername",agent).set("leadMobile",phone).set("direction","incoming")
-              .set("duration",seconds).set("callStatus",result).setOnInsert("createdAt",started)
-              .setOnInsert("endedAt",now).setOnInsert("recordingStatus","NOT_RECORDED"),"call_recordings");
     }
     private Criteria own(String username) {
         return new Criteria().andOperator(Criteria.where("agentUsername").is(username),
@@ -131,14 +126,15 @@ public class IncomingDispositionService {
             Criteria.where("incomingDispositionSaved").ne(true)));
         mongo.updateFirst(unsaved,u,Call.class);
         Call saved=mongo.findOne(q,Call.class);
-        mongo.upsert(Query.query(Criteria.where("_id").is(id)),
-            new Update().set("agentUsername",saved.getAgentUsername()).set("direction","incoming")
-              .set("leadMobile",saved.getLeadMobile()).set("duration",saved.getDuration()).set("callStatus",saved.getCallStatus())
-              .setOnInsert("createdAt",saved.getCreatedAt()).setOnInsert("endedAt",saved.getEndedAt())
-              .setOnInsert("recordingStatus","NOT_RECORDED")
-              .set("leadId",saved.getLeadId()).set("leadName",saved.getLeadName())
-              .set("contactPerson",saved.getContactPerson()).set("outcome",saved.getOutcome()).set("notes",saved.getNotes()),
-            "call_recordings");
+        try {
+            mongo.updateFirst(Query.query(Criteria.where("_id").is(id).and("agentUsername").is(username)),
+                new Update().set("leadId",saved.getLeadId()).set("leadName",saved.getLeadName())
+                    .set("contactPerson",saved.getContactPerson()).set("outcome",saved.getOutcome()),
+                "call_recordings");
+        } catch (RuntimeException e) {
+            org.slf4j.LoggerFactory.getLogger(IncomingDispositionService.class)
+                .warn("Recording metadata refresh failed for incoming call", e);
+        }
         return view(saved,false);
     }
 }

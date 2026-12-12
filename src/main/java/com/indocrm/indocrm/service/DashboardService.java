@@ -614,7 +614,7 @@ public class DashboardService {
         return item;
     }
 
-    private static String key(String username) { return username == null ? "" : username.trim().toLowerCase(Locale.ROOT); }
+    private static String key(String username) { return username == null ? "" : username; }
 
     // ───────────────────────────────────────────────────────── payments / quotations / agreements
     /** A payment counts as "collected" once the Super Admin has verified it (or it is further along the workflow). */
