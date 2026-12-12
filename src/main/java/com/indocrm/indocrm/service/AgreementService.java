@@ -260,28 +260,48 @@ public class AgreementService {
         return save(a);
     }
 
-    /** Sends approved agreement to lead. */
-    public Agreement send(String id, String channel) {
+    private Agreement requireShareable(String id) {
         Agreement a = get(id);
-
-        if (admin() || !user().equals(a.getCreatedBy())) {
-            throw new AccessDeniedException("Only the creating Telecaller can send this agreement");
-        }
-        if (a.getStatus() != AgreementStatus.APPROVED) {
+        if (admin() || !user().equals(a.getCreatedBy()))
+            throw new AccessDeniedException("Only the creating Telecaller can share this agreement");
+        if (!Set.of(AgreementStatus.APPROVED, AgreementStatus.SENT).contains(a.getStatus()))
             throw new IllegalStateException("Super Admin approval is mandatory before sending");
-        }
+        return a;
+    }
 
-        a.setStatus(AgreementStatus.SENT);
-        a.setSentBy(user());
-        a.setSentAt(Instant.now());
-        a.setSentChannel(channel == null ? "WhatsApp" : channel);
-        a.setSentTo(a.getPhone());
-
-        history(a, "Sent to lead via " + a.getSentChannel(), null);
+    public Agreement updateDeliveryContacts(String id, String email, String phone) {
+        Agreement a = requireShareable(id);
+        String e = email == null ? "" : email.trim();
+        String p = phone == null ? "" : phone.replaceAll("[^0-9]", "");
+        if (!e.isEmpty() && !e.matches("^[^\\s@]+@[^\\s@]+\\.[^\\s@]+$"))
+            throw new IllegalArgumentException("Invalid delivery email address");
+        if (p.length() == 10) p = "91" + p;
+        if (!p.isEmpty() && !p.matches("[1-9][0-9]{7,14}"))
+            throw new IllegalArgumentException("Invalid WhatsApp number, include country code");
+        a.setDeliveryEmail(e);
+        a.setDeliveryPhone(p);
+        history(a, "Delivery contacts updated", null);
         return save(a);
     }
 
-   
+    /** Record a telecaller's confirmation after they actually send the approved PDF. */
+    public Agreement send(String id, String channel) {
+        Agreement a = requireShareable(id);
+        if (!"Email".equalsIgnoreCase(channel) && !"WhatsApp".equalsIgnoreCase(channel))
+            throw new IllegalArgumentException("Choose Email or WhatsApp");
+        boolean email = "Email".equalsIgnoreCase(channel);
+        String target = email ? (a.getDeliveryEmail() == null ? a.getEmail() : a.getDeliveryEmail())
+            : (a.getDeliveryPhone() == null ? a.getPhone() : a.getDeliveryPhone());
+        if (target == null || target.isBlank()) throw new IllegalArgumentException("Delivery contact is required");
+        a.setStatus(AgreementStatus.SENT);
+        a.setSentBy(user());
+        a.setSentAt(Instant.now());
+        a.setSentChannel(email ? "Email" : "WhatsApp");
+        a.setSentTo(target);
+        history(a, "Telecaller confirmed sharing via " + a.getSentChannel(), target);
+        return save(a);
+    }
+
     public java.io.File pdfFile(String id) {
         Agreement a = get(id);
         regeneratePdfBestEffort(a);

@@ -14,6 +14,8 @@ import org.bson.Document;
 import org.bson.types.ObjectId;
 
 import org.springframework.core.io.Resource;
+import org.springframework.data.mongodb.core.MongoTemplate;
+import org.springframework.data.mongodb.core.query.Update;
 import org.springframework.data.mongodb.core.query.Criteria;
 import org.springframework.data.mongodb.core.query.Query;
 import org.springframework.data.mongodb.gridfs.GridFsResource;
@@ -50,18 +52,20 @@ public class CommunicationService {
     private final UserRepository userRepository;
     private final EmployeeRepository employeeRepository;
     private final GridFsTemplate gridFsTemplate;
+    private final MongoTemplate mongoTemplate;
 
     public CommunicationService(
             CommunicationMessageRepository messageRepository,
             TelecallerRepository telecallerRepository,
             UserRepository userRepository,
             EmployeeRepository employeeRepository,
-            GridFsTemplate gridFsTemplate) {
+            GridFsTemplate gridFsTemplate, MongoTemplate mongoTemplate) {
         this.messageRepository = messageRepository;
         this.telecallerRepository = telecallerRepository;
         this.userRepository = userRepository;
         this.employeeRepository = employeeRepository;
         this.gridFsTemplate = gridFsTemplate;
+        this.mongoTemplate = mongoTemplate;
     }
 
     private static class CachedParticipants {
@@ -133,84 +137,53 @@ public class CommunicationService {
         Map<String, Object> group = new HashMap<>();
         group.put("id", GROUP_ALL);
         group.put("username", GROUP_ALL);
-        group.put("name", "All Telecallers + Super Admin");
+        group.put("name", "All Telecallers + Admins");
         group.put("role", "GROUP");
         group.put("group", true);
         group.put("chatCategory", "GROUP");
         group.put("unreadCount", unreadGroupCount(username));
         result.add(group);
 
-        if (isAdmin()) {
-            for (Telecaller tc : telecallerRepository.findAll()) {
-                if (!tc.isEnabled()) continue;
-                if (tc.getStatus() != null && !"Active".equalsIgnoreCase(tc.getStatus())) continue;
-                if (tc.getUsername() == null || tc.getUsername().isBlank()) continue;
-
-                Map<String, Object> item = new HashMap<>();
-                item.put("id", tc.getUsername());
-                item.put("username", tc.getUsername());
-                item.put("name", tc.getFullName() != null ? tc.getFullName() : tc.getUsername());
-                item.put("role", "Telecaller");
-                item.put("group", false);
-                item.put("unreadCount", unreadDirectCount(tc.getUsername(), username));
-                result.add(item);
-            }
-            return result;
-        }
-
-        // TELECALLER: show other telecallers
-        for (Telecaller tc : telecallerRepository.findAll()) {
-            if (!tc.isEnabled()) continue;
-            if (tc.getStatus() != null && !"Active".equalsIgnoreCase(tc.getStatus())) continue;
-            if (tc.getUsername() == null || tc.getUsername().isBlank()
-                    || username.equals(tc.getUsername())) continue;
-
-            Map<String, Object> item = new HashMap<>();
-            item.put("id", tc.getUsername());
-            item.put("username", tc.getUsername());
-            item.put("name", tc.getFullName() != null ? tc.getFullName() : tc.getUsername());
-            item.put("role", "Telecaller");
-            item.put("group", false);
-            item.put("chatCategory", "TELECALLER");
-            item.put("unreadCount", unreadDirectCount(tc.getUsername(), username));
-            result.add(item);
-        }
-
-        // Admins
-        Set<String> added = new HashSet<>();
+        // Mirror the login service's precedence so duplicate employee mirror rows
+        // cannot hide or change the role of the real account.
+        Set<String> seen = new HashSet<>();
+        seen.add(username);
+        seen.add(GROUP_ALL);
         for (User user : userRepository.findAll()) {
-            if (!user.isEnabled() || !isAdminRole(user.getRole())) continue;
-            if (user.getUsername() == null || user.getUsername().isBlank()) continue;
-            if (!added.add(user.getUsername())) continue;
-
-            Map<String, Object> item = new HashMap<>();
-            item.put("id", user.getUsername());
-            item.put("username", user.getUsername());
-            item.put("name", user.getFullName() != null ? user.getFullName() : user.getUsername());
-            item.put("role", normalizeRole(user.getRole()));
-            item.put("group", false);
-            item.put("chatCategory", "SUPER_ADMIN");
-            item.put("unreadCount", unreadDirectCount(user.getUsername(), username));
-            result.add(item);
+            addParticipant(result, seen, username, user.getUsername(), user.getFullName(),
+                normalizeRole(user.getRole()), user.isEnabled());
         }
-
+        for (Telecaller tc : telecallerRepository.findAll()) {
+            String role = com.indocrm.indocrm.security.RoleUtil.normalize(tc.getRole(), "TELECALLER");
+            addParticipant(result, seen, username, tc.getUsername(), tc.getFullName(),
+                role, tc.isEnabled());
+        }
         for (Employee employee : employeeRepository.findAll()) {
-            if (!employee.isEnabled() || !isAdminRole(employee.getRole())) continue;
-            if (employee.getUsername() == null || employee.getUsername().isBlank()) continue;
-            if (!added.add(employee.getUsername())) continue;
-
-            Map<String, Object> item = new HashMap<>();
-            item.put("id", employee.getUsername());
-            item.put("username", employee.getUsername());
-            item.put("name", employee.getFullName() != null ? employee.getFullName() : employee.getUsername());
-            item.put("role", normalizeRole(employee.getRole()));
-            item.put("group", false);
-            item.put("chatCategory", "SUPER_ADMIN");
-            item.put("unreadCount", unreadDirectCount(employee.getUsername(), username));
-            result.add(item);
+            addParticipant(result, seen, username, employee.getUsername(), employee.getFullName(),
+                normalizeRole(employee.getRole()), employee.isEnabled());
         }
-
+        result.subList(1, result.size()).sort(
+            Comparator.<Map<String,Object>,String>comparing(x -> String.valueOf(x.get("chatCategory")))
+                .thenComparing(x -> String.valueOf(x.get("name")), String.CASE_INSENSITIVE_ORDER));
         return result;
+    }
+
+    private void addParticipant(List<Map<String,Object>> result, Set<String> seen,
+                                String reader, String account, String name, String role, boolean enabled) {
+        if (account == null || account.isBlank() || !seen.add(account) || !enabled) return;
+        boolean administrator = isAdminRole(role);
+        boolean telecaller = com.indocrm.indocrm.security.RoleUtil.isTelecallerFamily(role);
+        if (!administrator && !telecaller) return;
+        Map<String,Object> item = new HashMap<>();
+        item.put("id", account);
+        item.put("username", account);
+        item.put("name", name == null || name.isBlank() ? account : name);
+        item.put("role", role);
+        item.put("group", false);
+        // SUPER_ADMIN is the existing frontend category for both administrator roles.
+        item.put("chatCategory", administrator ? "SUPER_ADMIN" : "TELECALLER");
+        item.put("unreadCount", unreadDirectCount(account, reader));
+        result.add(item);
     }
 
     // ═══════════════════════════════════════════════════════════
@@ -291,13 +264,18 @@ public class CommunicationService {
         CommunicationMessage m = messageRepository.findById(messageId)
                 .orElseThrow(() -> new IllegalArgumentException("Message not found"));
         assertMessageAccess(m);
-        List<String> readBy = m.getReadBy();
-        if (readBy == null) { readBy = new ArrayList<>(); m.setReadBy(readBy); }
-        if (!readBy.contains(current)) {
-            readBy.add(current);
-            CommunicationMessage saved = messageRepository.save(m);
+        // Monitoring somebody else's direct messages must not mark them read.
+        if ("DIRECT".equalsIgnoreCase(m.getRecipientType()) && !current.equals(m.getRecipientUsername())) return m;
+        // Atomic update: two readers of a group message cannot lose each other's receipts.
+        if (m.getReadBy() == null || !m.getReadBy().contains(current)) {
+            Query query = Query.query(Criteria.where("_id").is(messageId));
+            // Legacy documents may have explicit null rather than a missing readBy field.
+            mongoTemplate.updateFirst(Query.query(new Criteria().andOperator(
+                Criteria.where("_id").is(messageId), Criteria.where("readBy").is(null))),
+                new Update().set("readBy", new ArrayList<String>()), CommunicationMessage.class);
+            mongoTemplate.updateFirst(query, new Update().addToSet("readBy", current), CommunicationMessage.class);
             invalidateParticipantCache();
-            return saved;
+            return messageRepository.findById(messageId).orElse(m);
         }
         return m;
     }
@@ -469,7 +447,8 @@ public class CommunicationService {
                 .orElseGet(() -> telecallerRepository.findByUsername(username)
                         .map(Telecaller::getFullName)
                         .filter(n -> n != null && !n.isBlank())
-                        .orElse(username));
+                        .orElseGet(() -> employeeRepository.findByUsername(username)
+                            .map(Employee::getFullName).filter(n -> n != null && !n.isBlank()).orElse(username)));
     }
 
     private String getCurrentRole() {

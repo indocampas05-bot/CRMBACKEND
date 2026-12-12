@@ -498,6 +498,7 @@ public class LocalSimCallService {
                 command.put("updatedAt", Instant.ofEpochMilli(t).toString());
                 command.put("updatedAtMs", t);
                 publish(command);
+                if ("DIAL".equals(read(command, "action"))) syncLiveOutgoingRecord(command);
             }
             action = read(command, "action");
             parentId = read(command, "parentRequestId");
@@ -660,14 +661,28 @@ public class LocalSimCallService {
      * (busy / rejected / not reachable) can finish before that record exists, so persistFinalCall found
      * nothing to update. CallService calls this right after saving the record to copy the final result.
      */
+    private void syncLiveOutgoingRecord(Map<String,Object> command) {
+        String status = read(command, "status");
+        if (!Set.of("RINGING","CONNECTED","ON_HOLD").contains(status)) return;
+        try {
+            callRepository.findFirstByRequestId(read(command,"requestId")).ifPresent(call -> {
+                if (Boolean.TRUE.equals(call.getServerFinalized())) return;
+                call.setCallStatus(status.toLowerCase(java.util.Locale.ROOT));
+                call.setUpdatedAt(new Date());
+                callRepository.save(call);
+            });
+        } catch (RuntimeException e) { LOG.warn("Could not sync live outgoing call status", e); }
+    }
+
     public void syncCallRecord(String requestId) {
         if (requestId == null || requestId.isBlank()) return;
         Map<String, Object> c = commands.get(requestId);
         if (c == null) return;
         synchronized (c) {
             String status = read(c, "status");
-            if (!"DIAL".equals(read(c, "action")) || !TERMINAL.contains(status)) return;
-            persistFinalCall(c, status, (int) readLong(c, "duration"));
+            if (!"DIAL".equals(read(c, "action"))) return;
+            if (TERMINAL.contains(status)) persistFinalCall(c, status, (int) readLong(c, "duration"));
+            else syncLiveOutgoingRecord(c);
         }
     }
 

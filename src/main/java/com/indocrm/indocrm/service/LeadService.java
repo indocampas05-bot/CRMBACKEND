@@ -167,7 +167,26 @@ public class LeadService {
 
     // ===================== CREATE LEAD =====================
     public LeadResponse createLead(LeadRequest request) {
-        String leadId = generateLeadId();
+        Authentication auth = SecurityContextHolder.getContext().getAuthentication();
+        if (isTelecaller(auth)) {
+            assertDistrictAccess(request.getDistrict());
+            String name = request.getName() == null ? "" : request.getName().trim();
+            if (name.isBlank()) throw new IllegalArgumentException("Client/contact name is required");
+            String mobile = request.getMobile() == null ? "" : request.getMobile().replaceAll("\\D", "");
+            if (mobile.length() == 12 && mobile.startsWith("91")) mobile = mobile.substring(2);
+            if (!mobile.matches("[6-9][0-9]{9}")) throw new IllegalArgumentException("Enter a valid 10-digit Indian mobile number");
+            request.setName(name);
+            request.setMobile(mobile);
+            request.setDistrict(request.getDistrict().trim());
+            request.setAssignedTo(auth.getName());
+            request.setSource("Telecaller");
+            request.setStatus("New");
+            request.setAssignedDate(java.time.LocalDate.now(java.time.ZoneId.of("Asia/Kolkata")).toString());
+        }
+        String leadId = isTelecaller(auth)
+                ? "SCH" + java.time.LocalDate.now(java.time.ZoneId.of("Asia/Kolkata")).format(java.time.format.DateTimeFormatter.ofPattern("yyMMdd"))
+                    + "-" + java.util.UUID.randomUUID().toString()
+                : generateLeadId();
         Lead lead = new Lead();
 
         lead.setLeadId(leadId);

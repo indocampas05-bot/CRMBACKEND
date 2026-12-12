@@ -56,10 +56,10 @@ import com.indocrm.indocrm.repository.TelecallerRepository;
 @Service
 public class DashboardService {
 
-    private static final ZoneId ZONE = ZoneId.systemDefault();
+    private static final ZoneId ZONE = ZoneId.of("Asia/Kolkata");
     private static final DateTimeFormatter DATE_FORMAT = DateTimeFormatter.ofPattern("dd MMM", Locale.ENGLISH);
 
-    private static final long RESPONSE_TTL_MS = 20_000L;
+    private static final long RESPONSE_TTL_MS = 5_000L;
 
     private final LeadRepository leadRepository;
     private final CallRepository callRepository;
@@ -141,7 +141,7 @@ public class DashboardService {
         for (Document p : payments) {
             double paid = num(p.get("amountPaid"));
             double total = num(p.get("totalAmount"));
-            revenue += total > 0 ? total : paid;
+            revenue += paid;
             String ym = paymentMonth(p);
             if (ym != null) monthly.merge(ym, paid, Double::sum);
             Object lid = p.get("leadId");
@@ -289,7 +289,7 @@ public class DashboardService {
         if (admin) {
             summary.put("totalTelecallers", telecallerRepository.count());
             summary.put("overallLeads", leadRepository.count());
-            summary.put("overallCalls", callRepository.count());
+            summary.put("overallCalls", callsMade);
         }
 
         // ---- last 7 days of calls / leads (small projected docs) ----
@@ -321,9 +321,9 @@ public class DashboardService {
         today.put("connectedCalls", todayConnected);
         today.put("missedCalls", todayMissed);
         today.put("newLeads", todayNewLeads);
-        today.put("newLeadsContacted", todayNewLeads);
+        today.put("newLeadsContacted", weekCalls.stream().filter(c -> isToday(callDate(c))).map(Call::getLeadId).filter(id -> id != null && !id.isBlank()).distinct().count());
         today.put("followUps", todayFollowUps);
-        today.put("followUpsCompleted", todayFollowUps);
+        today.put("followUpsCompleted", weekCalls.stream().filter(c -> isToday(callDate(c))).filter(c -> c.getOutcome() != null && c.getOutcome().toLowerCase(Locale.ROOT).contains("follow")).count());
         today.put("interestedLeads", todayInterested);
         today.put("clientsConverted", todayConverted);
         today.put("quotations", countOwned("quotations", username, admin, Criteria.where("createdAt").gte(todayStart)));
@@ -348,7 +348,7 @@ public class DashboardService {
         if (admin) return null;
         if (username == null || username.isBlank()) return Criteria.where("_id").is("__none__");
 
-        if (role != null && role.toUpperCase(Locale.ROOT).contains("TELECALLER")) {
+        if (com.indocrm.indocrm.security.RoleUtil.isTelecallerFamily(com.indocrm.indocrm.security.RoleUtil.normalize(role, ""))) {
             Telecaller tc = telecallerRepository.findByUsername(username).orElse(null);
             if (tc != null && tc.getDistricts() != null) {
                 List<Object> matchers = new ArrayList<>();
@@ -359,6 +359,7 @@ public class DashboardService {
                 }
                 if (!matchers.isEmpty()) return Criteria.where("district").in(matchers);
             }
+            return Criteria.where("_id").is("__none__");
         }
         return Criteria.where("assignedTo").regex("^" + Pattern.quote(username) + "$", "i");
     }
@@ -369,19 +370,28 @@ public class DashboardService {
                 Criteria.where("tcNextRefollowupDate").nin(Arrays.asList(null, "")));
     }
 
+    private Criteria answeredRawCriteria() {
+        return new Criteria().orOperator(Criteria.where("duration").gt(0),
+            Criteria.where("callStatus").regex("^(connected|on_hold)$", "i"));
+    }
+
+    private Criteria realCallCriteria() {
+        return new Criteria().andOperator(
+            Criteria.where("callStatus").not().regex("^outcome_only$", "i"),
+            new Criteria().orOperator(answeredRawCriteria(),
+                Criteria.where("callStatus").not().regex("^(failed|cancelled|pending|initiated|dispatched)$", "i")));
+    }
+
     private Criteria connectedCriteria() {
-        return new Criteria().orOperator(
-                Criteria.where("callStatus").in("connected", "ended", "completed", "COMPLETED", "CONNECTED"),
-                Criteria.where("outcome").regex("connected|answered", "i"));
+        return answeredRawCriteria();
     }
 
     private Criteria missedCriteria() {
-        return new Criteria().orOperator(
-                Criteria.where("callStatus").regex("no[ _-]?answer|missed|busy|reject|fail", "i"),
-                Criteria.where("outcome").regex("no answer|not answered|missed", "i"));
+        return new Criteria().andOperator(
+            Criteria.where("callStatus").regex("^(no_answer|not_answered|missed|busy|rejected|ended|completed)$", "i"),
+            new Criteria().orOperator(Criteria.where("duration").lte(0), Criteria.where("duration").is(null)));
     }
 
-    // ───────────────────────────────────────────────────────── mongo helpers
     private Query query(Criteria scope, Criteria extra) {
         if (scope != null && extra != null) return new Query(new Criteria().andOperator(scope, extra));
         if (scope != null) return new Query(scope);
@@ -394,7 +404,7 @@ public class DashboardService {
     }
 
     private long countCalls(Criteria scope, Criteria extra) {
-        return mongo.count(query(scope, extra), Call.class);
+        return mongo.count(query(scope, extra == null ? realCallCriteria() : new Criteria().andOperator(realCallCriteria(), extra)), Call.class);
     }
 
     private Map<String, Long> groupCount(String collection, Criteria scope, String field) {
@@ -415,8 +425,8 @@ public class DashboardService {
         Criteria dateCrit = new Criteria().orOperator(
                 Criteria.where("startedAt").gte(since),
                 Criteria.where("createdAt").gte(since));
-        Query q = query(scope, dateCrit);
-        q.fields().include("startedAt").include("createdAt").include("callStatus").include("outcome");
+        Query q = query(scope, new Criteria().andOperator(realCallCriteria(), dateCrit));
+        q.fields().include("startedAt").include("createdAt").include("callStatus").include("outcome").include("duration").include("leadId");
         return mongo.find(q, Call.class);
     }
 
@@ -531,8 +541,8 @@ public class DashboardService {
         // calls: same connected rule as the summary (callStatus OR outcome)
         AggregationResults<Document> callRes = mongo.aggregate(
                 Aggregation.newAggregation(
-                        Aggregation.match(Criteria.where("agentUsername").nin(Arrays.asList(null, ""))),
-                        Aggregation.group("agentUsername", "callStatus", "outcome").count().as("count")),
+                        Aggregation.match(new Criteria().andOperator(realCallCriteria(), Criteria.where("agentUsername").nin(Arrays.asList(null, "")))),
+                        Aggregation.group("agentUsername", "callStatus", "outcome", "duration").count().as("count")),
                 "calls", Document.class);
         for (Document d : callRes.getMappedResults()) {
             Document id = (Document) d.get("_id");
@@ -543,8 +553,7 @@ public class DashboardService {
             long c = ((Number) d.get("count")).longValue();
             long[] row = perUser.computeIfAbsent(u, k -> new long[5]);
             row[2] += c;
-            if (s.equals("connected") || s.equals("ended") || s.equals("completed")
-                    || o.contains("connected") || o.contains("answered")) row[3] += c;
+            if (s.equals("connected") || s.equals("on_hold") || (id.get("duration") instanceof Number n && n.longValue() > 0)) row[3] += c;
         }
 
         // today's calls per telecaller
@@ -552,7 +561,7 @@ public class DashboardService {
                 Criteria.where("agentUsername").nin(Arrays.asList(null, "")),
                 new Criteria().orOperator(Criteria.where("createdAt").gte(todayStart), Criteria.where("startedAt").gte(todayStart)));
         AggregationResults<Document> todayRes = mongo.aggregate(
-                Aggregation.newAggregation(Aggregation.match(todayCrit), Aggregation.group("agentUsername").count().as("count")),
+                Aggregation.newAggregation(Aggregation.match(new Criteria().andOperator(todayCrit, realCallCriteria())), Aggregation.group("agentUsername").count().as("count")),
                 "calls", Document.class);
         for (Document d : todayRes.getMappedResults()) {
             if (d.get("_id") == null) continue;
@@ -646,25 +655,13 @@ public class DashboardService {
     }
 
     // ───────────────────────────────────────────────────────── small helpers
-    private boolean isConnected(Call c) {
-        String s = c.getCallStatus() == null ? "" : c.getCallStatus().toLowerCase(Locale.ROOT);
-        String o = c.getOutcome() == null ? "" : c.getOutcome().toLowerCase(Locale.ROOT);
-        int secs = c.getDuration() == null ? 0 : c.getDuration();
-        // ended / completed WITHOUT talk time = nobody picked up
-        return s.equals("connected") || secs > 0
-                || o.contains("connected") || o.contains("answered");
-    }
+    private boolean isConnected(Call c) { return CallMetrics.answered(c); }
 
-    private boolean isMissed(Call c) {
-        String s = c.getCallStatus() == null ? "" : c.getCallStatus().toLowerCase(Locale.ROOT);
-        String o = c.getOutcome() == null ? "" : c.getOutcome().toLowerCase(Locale.ROOT);
-        return s.matches(".*(no[ _-]?answer|missed|busy|reject|fail).*")
-                || o.contains("no answer") || o.contains("not answered") || o.contains("missed");
-    }
+    private boolean isMissed(Call c) { return CallMetrics.missed(c); }
 
     private Date callDate(Call c) {
-        if (c.getCreatedAt() != null) return c.getCreatedAt();
-        return c.getStartedAt();
+        if (c.getStartedAt() != null) return c.getStartedAt();
+        return c.getCreatedAt();
     }
 
     private boolean isToday(Date date) {

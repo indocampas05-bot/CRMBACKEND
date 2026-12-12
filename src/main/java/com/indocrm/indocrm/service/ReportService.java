@@ -51,11 +51,14 @@ public class ReportService {
     public List<Map<String, Object>> telecallerReports(String period, String from, String to) {
         requireAdmin();
 
+        // Read once for the complete batch rather than reloading the collections for each agent.
+        List<Lead> allLeads = leadRepository.findAll();
+        List<Call> allCalls = callRepository.findAll();
         return telecallerRepository.findAll().stream()
                 .filter(tc -> tc.isEnabled())
                 .filter(tc -> tc.getUsername() != null && !tc.getUsername().isBlank())
                 .map(tc -> {
-                    Map<String, Object> report = buildReport(tc.getUsername(), period, from, to);
+                    Map<String, Object> report = buildReport(tc.getUsername(), period, from, to, allLeads, allCalls);
                     Map<String, Object> row = new LinkedHashMap<>();
                     row.put("id", tc.getId());
                     row.put("employeeId", tc.getEmployeeId());
@@ -102,10 +105,12 @@ public class ReportService {
     }
 
     private Map<String, Object> buildReport(String username, String period, String from, String to) {
-        Range range = resolveRange(period, from, to);
+        return buildReport(username, period, from, to, leadRepository.findAll(), callRepository.findAll());
+    }
 
-        List<Lead> allLeads = leadRepository.findAll();
-        List<Call> allCalls = callRepository.findAll();
+    private Map<String, Object> buildReport(String username, String period, String from, String to,
+                                            List<Lead> allLeads, List<Call> allCalls) {
+        Range range = resolveRange(period, from, to);
 
         List<Lead> leads = allLeads.stream()
                 .filter(lead -> username == null || username.equalsIgnoreCase(safe(lead.getAssignedTo())))
@@ -143,7 +148,7 @@ public class ReportService {
         calls = calls.stream().filter(this::isRealCall).collect(Collectors.toList());
         todayCalls = todayCalls.stream().filter(this::isRealCall).collect(Collectors.toList());
         long connected = calls.stream().filter(this::isConnected).count();
-        long missed = Math.max(0, calls.size() - connected);
+        long missed = calls.stream().filter(CallMetrics::missed).count();
 
         Map<String, Object> summary = new LinkedHashMap<>();
         summary.put("totalLeads", leads.size());
@@ -151,6 +156,7 @@ public class ReportService {
         summary.put("callsMade", calls.size());
         summary.put("connectedCalls", connected);
         summary.put("missedCalls", missed);
+        summary.put("talkSecs", calls.stream().filter(CallMetrics::answered).mapToLong(c -> c.getDuration() == null ? 0 : Math.max(0,c.getDuration())).sum());
         summary.put("followUps", followUps);
         summary.put("interestedLeads", interested);
         summary.put("clientsConverted", converted);
@@ -160,9 +166,10 @@ public class ReportService {
         Map<String, Object> today = new LinkedHashMap<>();
         today.put("callsMade", todayCalls.size());
         today.put("connectedCalls", todayCalls.stream().filter(this::isConnected).count());
-        today.put("missedCalls", Math.max(0, todayCalls.size() - todayCalls.stream().filter(this::isConnected).count()));
+        today.put("missedCalls", todayCalls.stream().filter(CallMetrics::missed).count());
+        today.put("talkSecs", todayCalls.stream().filter(CallMetrics::answered).mapToLong(c -> c.getDuration() == null ? 0 : Math.max(0,c.getDuration())).sum());
         today.put("newLeadsContacted", todayCalls.stream()
-                .map(Call::getLeadId).filter(Objects::nonNull).distinct().count());
+                .map(Call::getLeadId).filter(id -> id != null && !id.isBlank()).distinct().count());
         today.put("followUpsCompleted", todayCalls.stream()
                 .filter(c -> containsIgnoreCase(c.getOutcome(), "follow"))
                 .count());
@@ -320,17 +327,10 @@ public class ReportService {
     }
 
     /** A call that really happened: not a lead update (outcome_only) and not a call the phone never dialled. */
-    private boolean isRealCall(Call call) {
-        String status = safe(call.getCallStatus()).toLowerCase();
-        return !(status.equals("outcome_only") || status.equals("failed") || status.equals("cancelled"));
-    }
+    private boolean isRealCall(Call call) { return CallMetrics.real(call); }
 
     /** Answered = the client talked (duration > 0) or the call is marked connected. */
-    private boolean isConnected(Call call) {
-        int secs = call.getDuration() == null ? 0 : call.getDuration();
-        String status = safe(call.getCallStatus()).toLowerCase();
-        return secs > 0 || status.equals("connected");
-    }
+    private boolean isConnected(Call call) { return CallMetrics.answered(call); }
 
     private boolean containsIgnoreCase(String value, String expected) {
         return safe(value).toLowerCase().contains(expected.toLowerCase());

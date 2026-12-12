@@ -46,6 +46,7 @@ public class LeadController {
     // ============================================================
 
     @PostMapping
+    @PreAuthorize("hasAnyRole('SUPER_ADMIN','ADMIN','TELECALLER')")
     public ResponseEntity<LeadResponse> createLead(
             @RequestBody LeadRequest request) {
 

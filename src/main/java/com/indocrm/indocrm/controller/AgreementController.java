@@ -64,9 +64,16 @@ public class AgreementController {
         return call(() -> s.reject(id, b.get("reason")));
     }
 
+    @PatchMapping("/{id}/delivery-contacts")
+    public ResponseEntity<?> deliveryContacts(@PathVariable String id, @RequestBody Map<String,String> body) {
+        return call(() -> s.updateDeliveryContacts(id, body.get("email"), body.get("phone")));
+    }
+
     @PostMapping("/{id}/send")
     public ResponseEntity<?> send(@PathVariable String id, @RequestBody(required = false) Map<String, String> b) {
-        return call(() -> s.send(id, b == null ? "WhatsApp" : b.getOrDefault("channel", "WhatsApp")));
+        if (b == null || !"true".equalsIgnoreCase(b.get("confirmed")))
+            return ResponseEntity.badRequest().body(Map.of("message", "Confirm only after you have actually sent the agreement"));
+        return call(() -> s.send(id, b.getOrDefault("channel", "WhatsApp")));
     }
 
     /** NEW: download / print the generated PDF (generated on demand if missing). */

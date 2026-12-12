@@ -159,7 +159,7 @@ public class CallService {
     public CallResponse updateCall(String id, CallRequest request) {
         Call call = callRepository.findById(id)
                 .orElseThrow(() -> new RuntimeException("Call not found: " + id));
-        if (call.getLeadId() != null) leadService.assertLeadAccess(leadRepository.findByLeadId(call.getLeadId()).orElseThrow(() -> new RuntimeException("Lead not found")));
+        if (call.getLeadId() != null && !call.getLeadId().isBlank()) leadService.assertLeadAccess(leadRepository.findByLeadId(call.getLeadId()).orElseThrow(() -> new RuntimeException("Lead not found")));
         String oldOutcome = call.getOutcome();
         String oldStatus = call.getCallStatus();
 
@@ -359,13 +359,10 @@ public class CallService {
         int callBack = 0;
         int talkSecs = 0;
 
-        long staleBefore = System.currentTimeMillis() - 15L * 60_000L;
 
         for (Call call : calls) {
             String status = call.getCallStatus() == null ? "" : call.getCallStatus().trim().toLowerCase();
-            if ("outcome_only".equals(status)) continue;
-            // the phone never dialled (companion offline / request lost): not a call
-            if ("failed".equals(status) || "cancelled".equals(status)) continue;
+            if (!CallMetrics.real(call)) continue;
             total++;
 
             statusCounts.merge(status.isEmpty() ? "unknown" : status, 1, Integer::sum);
@@ -383,18 +380,12 @@ public class CallService {
             }
 
             int seconds = call.getDuration() == null ? 0 : Math.max(0, call.getDuration());
-            if (seconds > 0 || "connected".equals(status)) {
+            if (CallMetrics.answered(call)) {
                 // talk time > 0 = the client answered, whatever the status text says
                 answered++;
                 talkSecs += seconds;
-            } else if (status.equals("no_answer") || status.equals("busy") || status.equals("rejected")
-                    || status.equals("ended") || status.equals("completed")) {
+            } else if (CallMetrics.missed(call)) {
                 notAnswered++;
-            } else {
-                // "initiated" / "ringing" that never got a final status (browser closed, server restarted):
-                // after 15 minutes it is certainly over, and nobody picked up.
-                java.util.Date t = call.getStartedAt() != null ? call.getStartedAt() : call.getCreatedAt();
-                if (t != null && t.getTime() < staleBefore) notAnswered++;
             }
         }
 

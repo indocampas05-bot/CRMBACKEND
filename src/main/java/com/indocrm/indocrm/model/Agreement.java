@@ -10,6 +10,9 @@ public class Agreement {
  private String leadId,quotationId,templateId,serviceType,clientName,organization,email,phone,address,title,agreementType,contentHtml,headerHtml,footerHtml,logoDataUrl,letterPadDataUrl,createdBy,createdByName,approvedBy,rejectedBy,rejectionReason,approvalRemark,sentBy,sentChannel,sentTo;
  private AgreementStatus status=AgreementStatus.DRAFT; private int version=1;
  private Instant createdAt,updatedAt,submittedAt,approvedAt,rejectedAt,sentAt;
+ private String deliveryEmail, deliveryPhone;
+ public String getDeliveryEmail(){return deliveryEmail;} public void setDeliveryEmail(String v){deliveryEmail=v;}
+ public String getDeliveryPhone(){return deliveryPhone;} public void setDeliveryPhone(String v){deliveryPhone=v;}
  private Map<String,String> mergeValues=new LinkedHashMap<>(); private List<AgreementHistory> history=new ArrayList<>();
 
  // NEW: client / editable-field data captured on the Add Agreement form
