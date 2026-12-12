@@ -54,6 +54,7 @@ public class LocalSimCallService {
     private final CallRepository callRepository;
     private final IncomingDispositionService incomingDisposition;
     private final CallRecordingService recordings;
+    private final CompanionAgentIdentity identities;
     private static final org.slf4j.Logger LOG = org.slf4j.LoggerFactory.getLogger(LocalSimCallService.class);
     private void recordingEvent(Runnable action) {
         try { action.run(); } catch (RuntimeException e) {
@@ -62,11 +63,12 @@ public class LocalSimCallService {
     }
 
     public LocalSimCallService(ObjectProvider<SimpMessagingTemplate> messagingProvider,
-                               CallRepository callRepository, IncomingDispositionService incomingDisposition, CallRecordingService recordings) {
+                               CallRepository callRepository, IncomingDispositionService incomingDisposition, CallRecordingService recordings, CompanionAgentIdentity identities) {
         this.messagingProvider = messagingProvider;
         this.callRepository = callRepository;
         this.incomingDisposition = incomingDisposition;
         this.recordings = recordings;
+        this.identities = identities;
     }
 
     public Map<String, Object> createCommand(Map<String, Object> request) {
@@ -90,21 +92,21 @@ public class LocalSimCallService {
     public Map<String, Object> registerIncoming(Map<String, Object> request) {
         if (request == null) throw new IllegalArgumentException("Missing incoming call");
         String id = stringValue(request.get("requestId"));
-        String agent = stringValue(request.get("agentUsername"));
+        String agent = identities.resolve(stringValue(request.get("agentUsername")));
         String device = stringValue(request.get("deviceId"));
         String number = stringValue(request.get("phoneNumber"));
         if (!id.matches("incoming-[0-9a-fA-F-]{36}") || agent.isBlank() || device.isBlank())
             throw new IllegalArgumentException("Invalid incoming call identity");
         if (number.length() > 64) number = number.substring(0, 64);
-        Companion c = companions.get(agent.toLowerCase());
         long now = System.currentTimeMillis();
-        if (c == null || !device.equals(c.deviceId) || !c.btConnected ||
-                now - c.lastSeenMs > COMPANION_ONLINE_SECONDS * 1000)
-            throw new IllegalArgumentException("Companion must register its connected heartbeat first");
         synchronized (commands) {
+            Companion c = companions.get(agent);
+            if (c == null || !device.equals(c.deviceId) || !c.btConnected ||
+                    now - c.lastSeenMs > COMPANION_ONLINE_SECONDS * 1000)
+                throw new IllegalArgumentException("Companion for " + agent + " must register its connected heartbeat first");
             Map<String, Object> existing = commands.get(id);
             if (existing != null) {
-                if (!agent.equalsIgnoreCase(read(existing, "agentUsername")) ||
+                if (!agent.equals(read(existing, "agentUsername")) ||
                         !device.equals(read(existing, "deviceId")) ||
                         !"INCOMING".equals(read(existing, "action")))
                     throw new IllegalArgumentException("Incoming call identity conflict");
@@ -138,7 +140,7 @@ public class LocalSimCallService {
         expireStale(System.currentTimeMillis());
         return commands.values().stream()
             .filter(c -> Set.of("INCOMING", "DIAL").contains(read(c, "action")))
-            .filter(c -> agent.equalsIgnoreCase(read(c, "agentUsername")))
+            .filter(c -> agent.equals(read(c, "agentUsername")))
             .filter(c -> Set.of("CONNECTED", "ON_HOLD").contains(read(c, "status")))
             .max((l, r) -> Long.compare(readLong(l, "createdAtMs"), readLong(r, "createdAtMs")))
             .map(LocalSimCallService::snapshot).orElse(Collections.emptyMap());
@@ -149,7 +151,7 @@ public class LocalSimCallService {
         expireStale(System.currentTimeMillis());
         return commands.values().stream()
             .filter(c -> "INCOMING".equals(read(c, "action")))
-            .filter(c -> agent.equalsIgnoreCase(read(c, "agentUsername")))
+            .filter(c -> agent.equals(read(c, "agentUsername")))
             .filter(c -> isActive(read(c, "status")))
             .max((l, r) -> Long.compare(readLong(l, "createdAtMs"), readLong(r, "createdAtMs")))
             .map(LocalSimCallService::snapshot).orElse(Collections.emptyMap());
@@ -160,8 +162,7 @@ public class LocalSimCallService {
         if (mobile.isBlank()) mobile = stringValue(request.get("phoneNumber"));
         if (mobile.isBlank()) throw new IllegalArgumentException("leadMobile is required for DIAL.");
 
-        String agent = stringValue(request.get("agentUsername"));
-        if (agent.isBlank()) throw new IllegalArgumentException("agentUsername is required.");
+        String agent = identities.resolve(stringValue(request.get("agentUsername")));
 
         long nowMs = System.currentTimeMillis();
         expireStale(nowMs);
@@ -175,13 +176,13 @@ public class LocalSimCallService {
         synchronized (commands) {
             for (Map<String, Object> c : commands.values()) {
                 if ("INCOMING".equals(read(c, "action")) &&
-                        agent.equalsIgnoreCase(read(c, "agentUsername")) && isActive(read(c, "status")))
+                        agent.equals(read(c, "agentUsername")) && isActive(read(c, "status")))
                     throw new IllegalStateException("An incoming call is active. End it before dialing.");
             }
             for (Map<String, Object> c : commands.values()) {
                 synchronized (c) {
                     if ("DIAL".equals(read(c, "action"))
-                            && agent.equalsIgnoreCase(read(c, "agentUsername"))
+                            && agent.equals(read(c, "agentUsername"))
                             && mobile.equals(read(c, "leadMobile"))
                             && isActive(read(c, "status"))
                             && nowMs - readLong(c, "createdAtMs") < DUPLICATE_WINDOW_SECONDS * 1000) {
@@ -193,7 +194,7 @@ public class LocalSimCallService {
             for (Map<String, Object> c : commands.values()) {
                 synchronized (c) {
                     if ("DIAL".equals(read(c, "action"))
-                            && agent.equalsIgnoreCase(read(c, "agentUsername"))
+                            && agent.equals(read(c, "agentUsername"))
                             && isActive(read(c, "status"))) {
                         throw new IllegalStateException("A call is already pending or active. End it before dialing.");
                     }
@@ -243,7 +244,7 @@ public class LocalSimCallService {
                 parentStatus = read(parent, "status");
             }
 
-            if (!admin && actingUser != null && !actingUser.equalsIgnoreCase(owner)) {
+            if (!admin && actingUser != null && !actingUser.equals(owner)) {
                 throw new IllegalArgumentException("Call not found (it may have expired).");
             }
 
@@ -329,27 +330,44 @@ public class LocalSimCallService {
 
     public Map<String, Object> claimNextPendingCommand(String deviceId, String agentUsername, boolean btConnected) {
         if (deviceId == null || deviceId.isBlank()) throw new IllegalArgumentException("deviceId is required.");
-        String wantedUser = agentUsername == null ? "" : agentUsername.trim();
-        if (wantedUser.isEmpty()) throw new IllegalArgumentException("agentUsername is required.");
-
+        String wantedUser = identities.resolve(agentUsername);
+        String device = deviceId.trim();
         long nowMs = System.currentTimeMillis();
-
-        Companion companion = companions.computeIfAbsent(wantedUser.toLowerCase(), k -> new Companion());
-        companion.deviceId = deviceId.trim();
-        companion.btConnected = btConnected;
-        companion.lastSeenMs = nowMs;
-        if (btConnected) companion.lastBtTrueMs = nowMs;
 
         synchronized (commands) {
             expireStale(nowMs);
-            if (!btConnected) return Map.of("available", false);
+            // Never let a copied configuration silently steal another live user's call session.
+            for (var entry : companions.entrySet()) {
+                Companion old = entry.getValue();
+                if (!device.equals(old.deviceId) || wantedUser.equals(entry.getKey())) continue;
+                boolean active = commands.values().stream().anyMatch(c ->
+                    entry.getKey().equals(read(c, "agentUsername")) &&
+                    device.equals(read(c, "deviceId")) && isActive(read(c, "status")));
+                if (active || nowMs - old.lastSeenMs <= COMPANION_ONLINE_SECONDS * 1000)
+                    throw new IllegalArgumentException("This device is still bound to another telecaller. Close the old Companion, end active calls, and wait 20 seconds.");
+                companions.remove(entry.getKey(), old);
+            }
+            Companion companion = companions.computeIfAbsent(wantedUser, k -> new Companion());
+            if (!companion.deviceId.isEmpty() && !device.equals(companion.deviceId)) {
+                boolean active = commands.values().stream().anyMatch(c ->
+                    wantedUser.equals(read(c, "agentUsername")) &&
+                    companion.deviceId.equals(read(c, "deviceId")) && isActive(read(c, "status")));
+                if (active || nowMs - companion.lastSeenMs <= COMPANION_ONLINE_SECONDS * 1000)
+                    throw new IllegalArgumentException("Another PC is registered for this telecaller. Close its Companion and wait 20 seconds.");
+                companion.lastBtTrueMs = 0;
+            }
+            companion.deviceId = device;
+            companion.btConnected = btConnected;
+            companion.lastSeenMs = nowMs;
+            if (btConnected) companion.lastBtTrueMs = nowMs;
+            if (!btConnected) return Map.of("available", false, "agentUsername", wantedUser);
 
             Map<String, Object> next = commands.values().stream()
                     .filter(c -> "PENDING".equals(read(c, "status")))
-                    .filter(c -> wantedUser.equalsIgnoreCase(read(c, "agentUsername")))
+                    .filter(c -> wantedUser.equals(read(c, "agentUsername")))
                     .filter(c -> {
                         Map<String, Object> parent = commands.get(read(c, "parentRequestId"));
-                        return parent == null || !"INCOMING".equals(read(parent, "action"))
+                        return parent == null || read(parent, "deviceId").isBlank()
                                 || deviceId.trim().equals(read(parent, "deviceId"));
                     })
                     .min((l, r) -> {
@@ -360,7 +378,7 @@ public class LocalSimCallService {
                     })
                     .orElse(null);
 
-            if (next == null) return Map.of("available", false);
+            if (next == null) return Map.of("available", false, "agentUsername", wantedUser);
 
             synchronized (next) {
                 long t = System.currentTimeMillis();
@@ -382,7 +400,7 @@ public class LocalSimCallService {
         Map<String, Object> r = new LinkedHashMap<>();
         r.put("agentUsername", user);
 
-        Companion c = user.isEmpty() ? null : companions.get(user.toLowerCase());
+        Companion c = user.isEmpty() ? null : companions.get(user);
         long nowMs = System.currentTimeMillis();
         long ageSec = c == null ? Long.MAX_VALUE : (nowMs - c.lastSeenMs) / 1000;
         boolean btLive = c != null && (c.btConnected || (nowMs - c.lastBtTrueMs) < BT_STICKY_SECONDS * 1000);
@@ -467,7 +485,7 @@ public class LocalSimCallService {
                     if (readLong(command, "connectedAtMs") == 0) {
                         command.put("connectedAtMs", t);
                         if (Set.of("DIAL", "INCOMING").contains(read(command, "action")))
-                            recordingEvent(() -> recordings.connected(requestId));
+                            recordingEvent(() -> { recordings.register(command); recordings.connected(requestId); });
                     }
                     if (readLong(command, "talkSegmentStartedAtMs") == 0) command.put("talkSegmentStartedAtMs", t);
                 } else if ("ON_HOLD".equals(normalizedStatus)) {
@@ -664,14 +682,14 @@ public class LocalSimCallService {
                 long createdAge = (nowMs - readLong(c, "createdAtMs")) / 1000;
 
                 if ("INCOMING".equals(read(c, "action")) && isActive(status)) {
-                    Companion device = companions.get(read(c, "agentUsername").toLowerCase());
+                    Companion device = companions.get(read(c, "agentUsername"));
                     if (device == null || !read(c, "deviceId").equals(device.deviceId)
                         || nowMs - device.lastSeenMs > 45_000)
                         finish(c, "FAILED", "Incoming call connection lost", null);
                 }
                 if ("PENDING".equals(status) && createdAge > PENDING_TTL_SECONDS) {
                     String agent = read(c, "agentUsername");
-                    Companion companion = agent.isEmpty() ? null : companions.get(agent.toLowerCase());
+                    Companion companion = agent.isEmpty() ? null : companions.get(agent);
                     boolean online = companion != null
                             && (nowMs - companion.lastSeenMs) / 1000 <= COMPANION_ONLINE_SECONDS;
                     if (online && companion.btConnected && createdAge <= PENDING_TTL_SECONDS + 15) {

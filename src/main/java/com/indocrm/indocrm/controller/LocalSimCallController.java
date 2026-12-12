@@ -196,8 +196,9 @@ private static boolean parseBool(String raw, boolean fallback) {
    
     private boolean mayAccess(Map<String, Object> command) {
         Authentication a = auth();
-        if (a == null || isBridge(a) || isAdmin(a)) return true;
-        return a.getName().equalsIgnoreCase(String.valueOf(command.get("agentUsername")));
+        if (a == null) return false;
+        if (isBridge(a) || isAdmin(a)) return true;
+        return a.getName().equals(String.valueOf(command.get("agentUsername")));
     }
 }
 

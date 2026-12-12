@@ -13,6 +13,7 @@ import com.indocrm.indocrm.model.Telecaller;
 @Repository
 public interface TelecallerRepository extends MongoRepository<Telecaller, String> {
     Optional<Telecaller> findByUsername(String username);
+    List<Telecaller> findAllByUsernameIgnoreCase(String username);
     Optional<Telecaller> findByEmployeeId(String employeeId);
     List<Telecaller> findByStatus(String status);
     List<Telecaller> findByDistrictsContaining(String district);

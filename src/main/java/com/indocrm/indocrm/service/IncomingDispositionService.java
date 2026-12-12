@@ -83,7 +83,7 @@ public class IncomingDispositionService {
               .setOnInsert("endedAt",now).setOnInsert("recordingStatus","NOT_RECORDED"),"call_recordings");
     }
     private Criteria own(String username) {
-        return new Criteria().andOperator(Criteria.where("agentUsername").regex(exact(username)),
+        return new Criteria().andOperator(Criteria.where("agentUsername").is(username),
             Criteria.where("requestId").regex("^incoming-"), Criteria.where("serverFinalized").is(true));
     }
     private Map<String,Object> view(Call c, boolean includeMatches) {

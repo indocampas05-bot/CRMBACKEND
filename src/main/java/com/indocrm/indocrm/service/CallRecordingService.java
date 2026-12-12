@@ -51,7 +51,10 @@ public class CallRecordingService {
             .append("createdAt", new Date())
             .append("callStatus", "PENDING")
             .append("recordingStatus", "WAITING_FOR_CONNECTION");
-        mongo.insert(d, COLLECTION);
+        // A reconnect or duplicate event must never reset consent, ownership or uploaded audio.
+        Update initial = new Update();
+        d.forEach((key, value) -> { if (!"_id".equals(key)) initial.setOnInsert(key, value); });
+        mongo.upsert(byId(String.valueOf(command.get("requestId"))), initial, COLLECTION);
     }
 
     public void connected(String id) {
