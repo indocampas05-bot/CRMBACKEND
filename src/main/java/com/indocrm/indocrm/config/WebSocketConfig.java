@@ -1,7 +1,8 @@
-// src/main/java/com/indocrm/indocrm/config/WebSocketConfig.java
-
 package com.indocrm.indocrm.config;
 
+import java.util.Arrays;
+
+import org.springframework.beans.factory.annotation.Value;
 import org.springframework.context.annotation.Configuration;
 import org.springframework.messaging.simp.config.MessageBrokerRegistry;
 import org.springframework.scheduling.concurrent.ThreadPoolTaskScheduler;
@@ -13,46 +14,40 @@ import org.springframework.web.socket.config.annotation.WebSocketMessageBrokerCo
 @EnableWebSocketMessageBroker
 public class WebSocketConfig implements WebSocketMessageBrokerConfigurer {
 
-    private static final String[] ALLOWED_ORIGINS = {
-        "http://localhost:5173",
-        "http://localhost:5174",
-        "http://localhost:5175",
-        "http://127.0.0.1:5173",
-        "http://127.0.0.1:5174",
-        "http://127.0.0.1:5175",
-        "http://192.168.0.128:5173",
-        "http://192.168.0.128:5174",
-        "http://192.168.0.128:5175",
-        "http://192.168.0.101:5173",
-        "http://192.168.0.101:5174",
-        "http://192.168.0.101:5175",
-        "https://thespian-impulse-glorious.ngrok-free.dev",
-        "https://*-indocampas.vercel.app"
+    @Value("${app.cors.allowed-origins}")
+    private String allowedOriginsCsv;
 
-    };
+    private String[] allowedOrigins() {
+        return Arrays.stream(allowedOriginsCsv.split(","))
+            .map(String::trim)
+            .filter(origin -> !origin.isEmpty())
+            .toArray(String[]::new);
+    }
 
     @Override
-public void configureMessageBroker(MessageBrokerRegistry config) {
-    ThreadPoolTaskScheduler ts = new ThreadPoolTaskScheduler();
-    ts.setPoolSize(1);
-    ts.setThreadNamePrefix("ws-heartbeat-");
-    ts.initialize();
+    public void configureMessageBroker(MessageBrokerRegistry config) {
+        ThreadPoolTaskScheduler ts = new ThreadPoolTaskScheduler();
+        ts.setPoolSize(1);
+        ts.setThreadNamePrefix("ws-heartbeat-");
+        ts.initialize();
 
-    config.enableSimpleBroker("/topic", "/queue", "/user")
-          .setHeartbeatValue(new long[]{10000, 10000})
-          .setTaskScheduler(ts);
-    config.setApplicationDestinationPrefixes("/app");
-    config.setUserDestinationPrefix("/user");
-}
+        config.enableSimpleBroker("/topic", "/queue", "/user")
+            .setHeartbeatValue(new long[]{10000, 10000})
+            .setTaskScheduler(ts);
+        config.setApplicationDestinationPrefixes("/app");
+        config.setUserDestinationPrefix("/user");
+    }
 
     @Override
-public void registerStompEndpoints(StompEndpointRegistry registry) {
-    registry.addEndpoint("/ws")
-            .setAllowedOriginPatterns(ALLOWED_ORIGINS)
+    public void registerStompEndpoints(StompEndpointRegistry registry) {
+        String[] origins = allowedOrigins();
+
+        registry.addEndpoint("/ws")
+            .setAllowedOrigins(origins)
             .withSockJS()
             .setClientLibraryUrl("https://cdn.jsdelivr.net/npm/sockjs-client@1/dist/sockjs.min.js");
 
-    registry.addEndpoint("/ws")
-            .setAllowedOriginPatterns(ALLOWED_ORIGINS);
+        registry.addEndpoint("/ws")
+            .setAllowedOrigins(origins);
     }
 }

@@ -2,6 +2,8 @@ package com.indocrm.indocrm.config;
 
 import java.util.Arrays;
 
+import org.springframework.beans.factory.annotation.Value;
+
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
 import org.springframework.security.authentication.AuthenticationManager;
@@ -27,6 +29,9 @@ import com.indocrm.indocrm.security.JwtAuthenticationFilter;
 @EnableWebSecurity
 @EnableMethodSecurity
 public class SecurityConfig {
+
+    @Value("${app.cors.allowed-origins}")
+    private String allowedOriginsCsv;
 
     private final JwtAuthenticationFilter jwtAuthFilter;
     private final UserDetailsService userDetailsService;
@@ -252,21 +257,11 @@ public CorsConfigurationSource corsConfigurationSource() {
 
     CorsConfiguration configuration = new CorsConfiguration();
 
-    configuration.setAllowedOriginPatterns(
-        Arrays.asList(
-            "http://localhost:*",
-            "http://127.0.0.1:*",
-            "http://192.168.0.*:*",
-            "http://192.168.1.*:*",
-            "http://192.168.*.*:*",
-            "https://*-indocampas.vercel.app",
-            "https://thespian-impulse-glorious.ngrok-free.dev",
-            "https://*.ngrok-free.dev",
-            "https://*.trycloudflare.com",
-            "https://crmtelecaller-theta.vercel.app",
-            "https://crmsuperadmin-alpha.vercel.app",
-            "https://*.cfargotunnel.com"
-        )
+    configuration.setAllowedOrigins(
+        Arrays.stream(allowedOriginsCsv.split(","))
+            .map(String::trim)
+            .filter(origin -> !origin.isEmpty())
+            .toList()
     );
 
     configuration.setAllowedMethods(

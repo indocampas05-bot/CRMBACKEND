@@ -19,15 +19,6 @@ import java.util.Map;
 
 @RestController
 @RequestMapping("/api/calls")
-@CrossOrigin(origins = {
-    "http://localhost:5173",
-    "http://localhost:5174",
-    "http://127.0.0.1:5173",
-    "http://127.0.0.1:5174",
-    "http://192.168.0.107:5173",
-    "http://192.168.0.107:5174",
-    "https://*.trycloudflare.com"
-}, allowCredentials = "true")
 public class CallController {
 
     private final CallService callService;
