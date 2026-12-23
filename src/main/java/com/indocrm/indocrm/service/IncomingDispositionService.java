@@ -19,10 +19,11 @@ public class IncomingDispositionService {
     private final MongoTemplate mongo;
     private final CallRepository calls;
     private final TelecallerAccessService access;
+    private final LeadService leads;
     private static final Set<String> OUTCOMES = Set.of("Interested", "Not Interested", "Call Back",
         "General Enquiry", "Existing Customer", "Wrong Number", "Personal / Other", "Missed", "Rejected");
-    public IncomingDispositionService(MongoTemplate mongo, CallRepository calls, TelecallerAccessService access) {
-        this.mongo = mongo; this.calls = calls; this.access = access;
+    public IncomingDispositionService(MongoTemplate mongo, CallRepository calls, TelecallerAccessService access, LeadService leads) {
+        this.mongo = mongo; this.calls = calls; this.access = access; this.leads = leads;
     }
     private static String text(Object v) { return v == null ? "" : String.valueOf(v).trim(); }
     private static Pattern exact(String s) { return Pattern.compile("^" + Pattern.quote(s) + "$", Pattern.CASE_INSENSITIVE); }
@@ -48,7 +49,7 @@ public class IncomingDispositionService {
         String pattern = "^" + sep + "(?:(?:0|91|0091)" + sep + ")?"
             + String.join(sep, digits.split("")) + sep + "$";
         Pattern p = Pattern.compile(pattern);
-        Query q = Query.query(new Criteria().andOperator(Criteria.where("district").in(districts),
+        Query q = Query.query(new Criteria().andOperator(Criteria.where("district").in(districts), LeadService.ownOrUnassigned(access.currentUsername()),
             new Criteria().orOperator(Criteria.where("mobile").regex(p), Criteria.where("phoneNumber").regex(p),
                 Criteria.where("additionalMobiles").regex(p)))).limit(30);
         return mongo.find(q, Lead.class);
@@ -124,8 +125,9 @@ public class IncomingDispositionService {
         // Idempotent submit: one call row, no second call and no overwrite of finalized timing.
         Query unsaved=Query.query(new Criteria().andOperator(own(username),Criteria.where("requestId").is(id),
             Criteria.where("incomingDispositionSaved").ne(true)));
-        mongo.updateFirst(unsaved,u,Call.class);
+        long changed = mongo.updateFirst(unsaved,u,Call.class).getModifiedCount();
         Call saved=mongo.findOne(q,Call.class);
+        if (changed > 0 && !leadId.isBlank()) leads.saveCallDisposition(leadId, outcome, username);
         try {
             mongo.updateFirst(Query.query(Criteria.where("_id").is(id).and("agentUsername").is(username)),
                 new Update().set("leadId",saved.getLeadId()).set("leadName",saved.getLeadName())

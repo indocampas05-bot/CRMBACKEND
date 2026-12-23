@@ -14,6 +14,12 @@ public class LeadResponse {
     private String email;
     private String category;
     private String campaign;
+    private String callOutcome;
+    private String salesStage;
+    public String getCallOutcome() { return callOutcome; }
+    public void setCallOutcome(String value) { callOutcome = value; }
+    public String getSalesStage() { return salesStage; }
+    public void setSalesStage(String value) { salesStage = value; }
     private String status;
     private String assignedTo;
     private String source;

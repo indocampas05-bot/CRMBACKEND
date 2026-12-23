@@ -74,7 +74,12 @@ public class TelecallerAccessService {
                 .orElseThrow(() -> new AccessDeniedException("Lead not found or access denied"));
         if (!hasDistrictAccess(lead.getDistrict()))
             throw new AccessDeniedException("You are not assigned to the district of this lead");
+        if (!ownerAllowed(lead, currentUsername())) throw new AccessDeniedException("Lead belongs to another telecaller");
         return lead;
+    }
+    public static boolean ownerAllowed(Lead lead, String username) {
+        String owner = lead.getAssignedTo();
+        return owner == null || owner.isBlank() || "Unassigned".equalsIgnoreCase(owner) || owner.equals(username);
     }
 
     public void requireDistrictAccess(String district) {
@@ -93,7 +98,7 @@ public class TelecallerAccessService {
                 .orElseThrow(() -> new AccessDeniedException("Lead not found"));
         boolean allowed = tc.getDistricts() != null && lead.getDistrict() != null &&
                 tc.getDistricts().stream().anyMatch(d -> d != null && d.equalsIgnoreCase(lead.getDistrict()));
-        if (!allowed) throw new AccessDeniedException("Telecaller is not assigned to this lead district");
+        if (!allowed || !ownerAllowed(lead, username)) throw new AccessDeniedException("Telecaller is not assigned to this lead");
     }
 
     public boolean isTelecaller() {

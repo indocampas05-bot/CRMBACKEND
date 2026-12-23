@@ -67,8 +67,7 @@ public class CallService {
                 if (request.getRemarks() != null) recent.setRemarks(request.getRemarks());
                 recent.setUpdatedAt(new Date());
                 Call saved = callRepository.save(recent);
-                leadService.recordActivity(request.getLeadId(), "CALL", "Call Panel", "Call outcome", "status", null,
-                        request.getOutcome(), "Outcome saved for the last call", request.getAgentUsername());
+                leadService.saveCallDisposition(request.getLeadId(), request.getOutcome(), request.getAgentUsername());
                 return convertToResponse(saved);
             }
         }
@@ -134,24 +133,12 @@ public class CallService {
         }
         
         if (request.getOutcome() != null && request.getLeadId() != null) {
-            leadRepository.findById(request.getLeadId()).ifPresent(lead -> {
-                String oldStatus = lead.getStatus();
-                String oldLeadStatus = lead.getStatus();
-                lead.setStatus(request.getOutcome());
-                lead.setUpdatedAt(new Date());
-                leadRepository.save(lead);
-                leadService.recordActivity(lead, "CALL", "Call Panel", "Call updated", "status", oldLeadStatus, request.getOutcome(),
-                        "Call outcome updated", call.getAgentUsername());
-                leadRepository.save(lead);
-                leadService.recordActivity(lead, "CALL", "Call Panel", "Call outcome", "status", oldStatus, request.getOutcome(),
-                        "Call created: " + (request.getCallStatus() == null ? "ringing" : request.getCallStatus()), request.getAgentUsername());
-                leadRepository.save(lead);
-            });
+            leadService.saveCallDisposition(request.getLeadId(), request.getOutcome(), call.getAgentUsername());
         } else if (request.getLeadId() != null) {
             leadService.recordActivity(request.getLeadId(), "CALL", "Call Panel", "Call Made", null, null, null,
                     "Call initiated to " + request.getCalledNumber(), request.getAgentUsername());
         }
-        
+
         return convertToResponse(saved);
     }
 
@@ -224,16 +211,10 @@ public class CallService {
         
         Call updated = callRepository.save(call);
         
-        if (request.getOutcome() != null && 
-            ("ended".equals(request.getCallStatus()) || "connected".equals(request.getCallStatus())) &&
-            call.getLeadId() != null) {
-            leadRepository.findById(call.getLeadId()).ifPresent(lead -> {
-                lead.setStatus(request.getOutcome());
-                lead.setUpdatedAt(new Date());
-                leadRepository.save(lead);
-            });
+        if (request.getOutcome() != null && call.getLeadId() != null) {
+            leadService.saveCallDisposition(call.getLeadId(), request.getOutcome(), call.getAgentUsername());
         }
-        
+
         return convertToResponse(updated);
     }
 

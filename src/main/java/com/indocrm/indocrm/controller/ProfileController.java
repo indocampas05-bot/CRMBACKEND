@@ -34,14 +34,14 @@ public class ProfileController {
     @GetMapping("/me")
     public ResponseEntity<?> get(Authentication auth) {
         Employee e = employees.findByUsername(auth.getName()).orElse(null);
-        if (e == null) return error(HttpStatus.NOT_FOUND, "Only employee accounts have a profile");
+        if (e == null) return fieldAccountProfile(auth, null);
         return ResponseEntity.ok(view(e));
     }
 
     @PutMapping("/me")
     public ResponseEntity<?> update(Authentication auth, @RequestBody Map<String, String> body) {
         Employee e = employees.findByUsername(auth.getName()).orElse(null);
-        if (e == null) return error(HttpStatus.NOT_FOUND, "Only employee accounts have a profile");
+        if (e == null) return fieldAccountProfile(auth, body);
 
         String name = clean(body.get("name"));
         String email = clean(body.get("email"));
@@ -73,6 +73,214 @@ public class ProfileController {
         EXTRA.forEach(k -> out.put(k, extra == null ? "" : clean(extra.getString(k))));
         out.put("complete", extra != null);
         return out;
+    }
+
+
+    // Profile support for authenticated Marketing Executives
+    // whose login account has no Employee mirror.
+
+    private ResponseEntity<?> fieldAccountProfile(
+            Authentication auth,
+            Map<String, String> body) {
+
+        if (auth == null || !auth.isAuthenticated()) {
+            return error(
+                HttpStatus.UNAUTHORIZED,
+                "Please sign in again"
+            );
+        }
+
+        boolean marketing = auth.getAuthorities()
+            .stream()
+            .anyMatch(a ->
+                "ROLE_MARKETING_EXECUTIVE"
+                    .equals(a.getAuthority())
+            );
+
+        if (!marketing) {
+            return error(
+                HttpStatus.FORBIDDEN,
+                "Employee profile is not available for this account"
+            );
+        }
+
+        String profileId;
+        String name = "";
+        String email = "";
+        String mobile = "";
+        String district = "";
+        String empId = "";
+
+        Object principal = auth.getPrincipal();
+
+        if (principal instanceof
+                com.indocrm.indocrm.model.User) {
+
+            com.indocrm.indocrm.model.User user =
+                (com.indocrm.indocrm.model.User) principal;
+
+            if (clean(user.getId()).isEmpty()) {
+                return error(
+                    HttpStatus.NOT_FOUND,
+                    "Account identity not found"
+                );
+            }
+
+            profileId = "user:" + user.getId();
+
+            name = clean(user.getFullName());
+            email = clean(user.getEmail());
+
+        } else if (principal instanceof
+                com.indocrm.indocrm.model.Telecaller) {
+
+            com.indocrm.indocrm.model.Telecaller user =
+                (com.indocrm.indocrm.model.Telecaller)
+                    principal;
+
+            if (clean(user.getId()).isEmpty()) {
+                return error(
+                    HttpStatus.NOT_FOUND,
+                    "Account identity not found"
+                );
+            }
+
+            profileId = "field:" + user.getId();
+
+            name = clean(user.getFullName());
+            email = clean(user.getEmail());
+            mobile = clean(user.getMobile());
+            empId = clean(user.getEmployeeId());
+
+            if (user.getDistricts() != null &&
+                !user.getDistricts().isEmpty()) {
+
+                district = clean(
+                    user.getDistricts().get(0)
+                );
+            }
+
+        } else {
+
+            return error(
+                HttpStatus.NOT_FOUND,
+                "Marketing Executive account not found"
+            );
+        }
+
+        String collection = "field_account_profiles";
+
+        Document saved = mongo.findById(
+            profileId,
+            Document.class,
+            collection
+        );
+
+        Map<String, Object> profile =
+            new LinkedHashMap<>();
+
+        profile.put("name", name);
+        profile.put("email", email);
+        profile.put("mobile", mobile);
+        profile.put("district", district);
+
+        EXTRA.forEach(k -> profile.put(k, ""));
+
+        profile.put("empId", empId);
+
+        // Restore previously saved profile values.
+
+        if (saved != null) {
+
+            for (String field : profile.keySet()) {
+
+                Object value = saved.get(field);
+
+                if (value instanceof String) {
+                    profile.put(field, value);
+                }
+            }
+        }
+
+        // GET /api/profile/me
+
+        if (body == null) {
+
+            profile.put("complete", saved != null);
+
+            return ResponseEntity.ok(profile);
+        }
+
+        // PUT /api/profile/me
+
+        for (String field : profile.keySet()) {
+
+            if (body.containsKey(field)) {
+
+                profile.put(
+                    field,
+                    clean(body.get(field))
+                );
+            }
+        }
+
+        String updatedName =
+            clean((String) profile.get("name"));
+
+        String updatedEmail =
+            clean((String) profile.get("email"));
+
+        String updatedMobile =
+            clean((String) profile.get("mobile"));
+
+        String updatedDistrict =
+            clean((String) profile.get("district"));
+
+        String updatedEmpId =
+            clean((String) profile.get("empId"));
+
+        if (updatedName.isEmpty() ||
+            updatedEmail.isEmpty() ||
+            updatedMobile.isEmpty() ||
+            updatedDistrict.isEmpty() ||
+            updatedEmpId.isEmpty()) {
+
+            return error(
+                HttpStatus.BAD_REQUEST,
+                "Complete all required profile details"
+            );
+        }
+
+        if (!updatedMobile.matches("[6-9]\\d{9}")) {
+
+            return error(
+                HttpStatus.BAD_REQUEST,
+                "Enter a valid 10-digit mobile number"
+            );
+        }
+
+        if (!updatedEmail.matches(
+                "^\\S+@\\S+\\.\\S+$")) {
+
+            return error(
+                HttpStatus.BAD_REQUEST,
+                "Enter a valid email address"
+            );
+        }
+
+        Document record =
+            new Document("_id", profileId);
+
+        record.putAll(profile);
+
+        record.put("username", auth.getName());
+        record.put("updatedAt", new Date());
+
+        mongo.save(record, collection);
+
+        profile.put("complete", true);
+
+        return ResponseEntity.ok(profile);
     }
 
     private static String clean(String s) {

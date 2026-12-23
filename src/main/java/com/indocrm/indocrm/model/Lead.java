@@ -35,6 +35,12 @@ public class Lead {
     private String category;
     private String campaign;
     private String status;
+    // The legacy status remains available to older dashboards. These two axes
+    // are persisted independently; changing reachability never erases sales progress.
+    private String callOutcome;
+    private String salesStage;
+    private Date callOutcomeAt;
+    private Date salesStageAt;
     private String assignedTo;
     private String source;
     private String lastContact;
@@ -134,6 +140,14 @@ public class Lead {
 
     public String getStatus() { return status; }
     public void setStatus(String status) { this.status = status; }
+    public String getCallOutcome() { return callOutcome; }
+    public void setCallOutcome(String value) { this.callOutcome = value; }
+    public String getSalesStage() { return salesStage; }
+    public void setSalesStage(String value) { this.salesStage = value; }
+    public Date getCallOutcomeAt() { return callOutcomeAt; }
+    public void setCallOutcomeAt(Date value) { this.callOutcomeAt = value; }
+    public Date getSalesStageAt() { return salesStageAt; }
+    public void setSalesStageAt(Date value) { this.salesStageAt = value; }
 
     public String getAssignedTo() { return assignedTo; }
     public void setAssignedTo(String assignedTo) { this.assignedTo = assignedTo; }

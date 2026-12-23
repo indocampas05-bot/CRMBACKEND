@@ -25,15 +25,17 @@ public class CalendarService {
     private final CalendarEventRepository events;
     private final LeadRepository leads;
     private final TelecallerRepository telecallers;
+    private final PipelineService pipeline;
 
     public CalendarService(
             CalendarEventRepository events,
             LeadRepository leads,
-            TelecallerRepository telecallers
+            TelecallerRepository telecallers, PipelineService pipeline
     ) {
         this.events = events;
         this.leads = leads;
         this.telecallers = telecallers;
+        this.pipeline = pipeline;
     }
 
     private boolean isAdmin(Authentication authentication) {
@@ -125,76 +127,7 @@ public class CalendarService {
         // FOLLOW-UP EVENTS FROM LEADS
         // ======================================================
 
-        List<Lead> leadList;
-
-        if (admin) {
-            leadList = leads.findAll();
-        } else {
-            leadList = leads.findByAssignedTo(username);
-        }
-
-        for (Lead lead : leadList) {
-
-            LocalDate followupDate =
-                    parseFollowupDate(
-                            lead.getTcNextRefollowupDate()
-                    );
-
-            if (followupDate == null) {
-                continue;
-            }
-
-            if (followupDate.isBefore(from)
-                    || followupDate.isAfter(to)) {
-                continue;
-            }
-
-            Map<String, Object> followup =
-                    new LinkedHashMap<>();
-
-            followup.put(
-                    "id",
-                    "followup-" + lead.getId()
-            );
-
-            followup.put(
-                    "date",
-                    followupDate.toString()
-            );
-
-            followup.put(
-                    "type",
-                    "FOLLOWUP"
-            );
-
-            followup.put(
-                    "title",
-                    "Follow-up: " + getLeadName(lead)
-            );
-
-            followup.put(
-                    "leadId",
-                    lead.getId()
-            );
-
-            followup.put(
-                    "link",
-                    null
-            );
-
-            followup.put(
-                    "assignedTo",
-                    lead.getAssignedTo()
-            );
-
-            // Follow-up is automatically generated from Lead.
-            followup.put(
-                    "readOnly",
-                    true
-            );
-
-            result.add(followup);
-        }
+        result.addAll(pipeline.calendar(authentication, from, to));
 
         result.sort(
                 Comparator.comparing(

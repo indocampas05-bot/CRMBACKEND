@@ -126,6 +126,7 @@ public class LeadService {
                 return new PageImpl<>(Collections.emptyList(), pageable, 0);
             }
             criteriaList.add(Criteria.where("district").in(districts));
+            criteriaList.add(ownOrUnassigned(username));
         } else if (assignedTo != null && !assignedTo.trim().isEmpty()) {
             criteriaList.add(Criteria.where("assignedTo").is(assignedTo.trim()));
         }
@@ -196,7 +197,7 @@ public class LeadService {
         lead.setEmail(request.getEmail());
         lead.setCategory(request.getCategory() != null ? request.getCategory() : "School");
         lead.setCampaign(request.getCampaign());
-        lead.setStatus(request.getStatus() != null ? request.getStatus() : "New");
+        PipelineStatus.apply(lead, request.getStatus() != null ? request.getStatus() : "New", new Date());
         lead.setAssignedTo(request.getAssignedTo() != null ? request.getAssignedTo() : "Unassigned");
         lead.setSource(request.getSource() != null ? request.getSource() : "Excel Import");
         lead.setNotes(request.getNotes());
@@ -343,7 +344,12 @@ public class LeadService {
         if (request.getEmail() != null) lead.setEmail(request.getEmail());
         if (request.getCategory() != null) lead.setCategory(request.getCategory());
         if (request.getCampaign() != null) lead.setCampaign(request.getCampaign());
-        if (request.getStatus() != null) lead.setStatus(request.getStatus());
+        if (request.getStatus() != null) {
+            PipelineStatus.apply(lead, request.getStatus(), new Date());
+            if (isTelecaller(auth) && (lead.getAssignedTo() == null || lead.getAssignedTo().isBlank() || "Unassigned".equalsIgnoreCase(lead.getAssignedTo()))) {
+                lead.setAssignedTo(username);
+            }
+        }
         if (admin && request.getAssignedTo() != null) lead.setAssignedTo(request.getAssignedTo());
         if (request.getSource() != null) lead.setSource(request.getSource());
         if (request.getNotes() != null) {
@@ -584,7 +590,7 @@ public class LeadService {
     public List<LeadResponse> getLeadsByDistrict(String district) {
         Authentication auth = SecurityContextHolder.getContext().getAuthentication();
         if (isTelecaller(auth)) { assertDistrictAccess(district); }
-        return leadRepository.findByDistrict(district).stream().map(this::convertToResponse).collect(Collectors.toList());
+        return leadRepository.findByDistrict(district).stream().filter(l -> !isTelecaller(auth) || TelecallerAccessService.ownerAllowed(l,auth.getName())).map(this::convertToResponse).collect(Collectors.toList());
     }
 
     // ===================== MY DISTRICTS =====================
@@ -647,6 +653,7 @@ public class LeadService {
         // ---------------------------------------------------------
 
         return leads.stream()
+                .filter(l -> !isTelecaller(auth) || TelecallerAccessService.ownerAllowed(l,auth.getName()))
                 .map(this::convertToResponse)
                 .collect(Collectors.toList());
     }
@@ -1028,6 +1035,7 @@ public class LeadService {
         response.setCategory(lead.getCategory());
         response.setCampaign(lead.getCampaign());
         response.setStatus(lead.getStatus());
+        response.setCallOutcome(lead.getCallOutcome()); response.setSalesStage(lead.getSalesStage());
         response.setAssignedTo(lead.getAssignedTo());
         response.setSource(lead.getSource());
         response.setLastContact(lead.getLastContact());
@@ -1131,10 +1139,31 @@ public class LeadService {
         if (!allowed) throw new org.springframework.security.access.AccessDeniedException("District is not assigned to this telecaller");
     }
 
+    public static Criteria ownOrUnassigned(String username) {
+        return new Criteria().orOperator(Criteria.where("assignedTo").is(username),
+                Criteria.where("assignedTo").in(java.util.Arrays.asList(null, "", "Unassigned")));
+    }
+
     public void assertLeadAccess(Lead lead) {
         Authentication auth = SecurityContextHolder.getContext().getAuthentication();
         if (!isTelecaller(auth)) return;
         assertDistrictAccess(lead.getDistrict());
+        String owner = lead.getAssignedTo();
+        if (owner != null && !owner.isBlank() && !"Unassigned".equalsIgnoreCase(owner) && !owner.equals(auth.getName()))
+            throw new org.springframework.security.access.AccessDeniedException("Lead belongs to another telecaller");
+    }
+
+    public void saveCallDisposition(String leadId, String outcome, String agent) {
+        Lead lead = leadRepository.findByLeadId(leadId).orElseThrow(() -> new IllegalArgumentException("Lead not found"));
+        assertLeadAccess(lead);
+        Map<String, String> before = captureLeadFields(lead);
+        PipelineStatus.apply(lead, outcome, new Date());
+        Authentication auth = SecurityContextHolder.getContext().getAuthentication();
+        if (isTelecaller(auth) && (lead.getAssignedTo() == null || lead.getAssignedTo().isBlank() || "Unassigned".equalsIgnoreCase(lead.getAssignedTo())))
+            lead.setAssignedTo(auth.getName());
+        recordFieldDiffs(lead, before, "Call Panel", "CALL", currentUsernameOr(agent));
+        lead.setUpdatedAt(new Date());
+        leadRepository.save(lead);
     }
 
     public void recordActivity(String leadId, String type, String source, String action, String field, String previousValue, String newValue, String description, String updatedBy) {
@@ -1234,21 +1263,7 @@ public class LeadService {
         Telecaller tc = telecallerRepository.findByUsername(uname)
                 .orElseThrow(() -> new RuntimeException("Telecaller not found: " + uname));
 
-        List<Criteria> ownerRules = new ArrayList<>();
-        ownerRules.add(Criteria.where("assignedTo").is(uname));
-
-        List<Pattern> districtPatterns = new ArrayList<>();
-        if (tc.getDistricts() != null) {
-            for (String d : tc.getDistricts()) {
-                if (d != null && !d.trim().isEmpty()) {
-                    districtPatterns.add(Pattern.compile(
-                            "^" + Pattern.quote(d.trim()) + "$", Pattern.CASE_INSENSITIVE));
-                }
-            }
-        }
-        if (!districtPatterns.isEmpty()) {
-            ownerRules.add(Criteria.where("district").in(districtPatterns));
-        }
+        List<Criteria> ownerRules = List.of(Criteria.where("assignedTo").is(uname));
 
         Query query = new Query(new Criteria().andOperator(
                 Criteria.where("tcNextRefollowupDate").nin(java.util.Arrays.asList("", null)),

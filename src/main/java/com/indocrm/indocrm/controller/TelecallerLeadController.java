@@ -147,6 +147,7 @@ public class TelecallerLeadController {
 
         List<Criteria> and = new ArrayList<>();
         and.add(Criteria.where("district").in(districtMatchers));
+        and.add(com.indocrm.indocrm.service.LeadService.ownOrUnassigned(accessService.currentUsername()));
 
         // 2) optional filters
         if (notBlank(search)) {
@@ -234,7 +235,7 @@ public class TelecallerLeadController {
         LeadResponse r = new LeadResponse();
         r.setId(l.getId()); r.setLeadId(l.getLeadId()); r.setName(l.getName()); r.setMobile(l.getMobile());
         r.setPhoneNumber(l.getPhoneNumber()); r.setAdditionalMobiles(l.getAdditionalMobiles()); r.setEmail(l.getEmail()); r.setCategory(l.getCategory()); r.setCampaign(l.getCampaign());
-        r.setStatus(l.getStatus()); r.setAssignedTo(l.getAssignedTo()); r.setSource(l.getSource()); r.setLastContact(l.getLastContact());
+        r.setStatus(l.getStatus()); r.setCallOutcome(l.getCallOutcome()); r.setSalesStage(l.getSalesStage()); r.setAssignedTo(l.getAssignedTo()); r.setSource(l.getSource()); r.setLastContact(l.getLastContact());
         r.setNotes(l.getNotes()); r.setDistrict(l.getDistrict()); r.setArea(l.getArea()); r.setUploadBatch(l.getUploadBatch());
         r.setAssignedDate(l.getAssignedDate()); r.setSlNo(l.getSlNo()); r.setSchool(l.getSchool()); r.setSchoolAddress(l.getSchoolAddress());
         r.setSchoolCurrentLocation(l.getSchoolCurrentLocation()); r.setNoNumber(l.getNoNumber()); r.setNotExistNumber(l.getNotExistNumber());
