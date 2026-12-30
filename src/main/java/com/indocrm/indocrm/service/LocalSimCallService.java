@@ -702,6 +702,24 @@ public class LocalSimCallService {
                         || nowMs - device.lastSeenMs > 45_000)
                         finish(c, "FAILED", "Incoming call connection lost", null);
                 }
+                // STUCK-CALL-FIX: PC / companion died during a call
+                if ("DIAL".equals(read(c, "action"))
+                        && Set.of("RINGING", "CONNECTED", "ON_HOLD").contains(status)) {
+                    Companion pc = companions.get(read(c, "agentUsername"));
+                    if (pc == null || !read(c, "deviceId").equals(pc.deviceId)
+                            || nowMs - pc.lastSeenMs > 60_000) {
+                        // count talk time only until the PC was last seen
+                        long start = readLong(c, "talkSegmentStartedAtMs");
+                        if (start > 0 && pc != null) {
+                            c.put("talkAccumulatedMs", readLong(c, "talkAccumulatedMs")
+                                    + Math.max(0L, pc.lastSeenMs - start));
+                        }
+                        c.put("talkSegmentStartedAtMs", 0L);
+                        finish(c, "FAILED", "Call connection lost (companion stopped)", null);
+                        continue;
+                    }
+                }
+
                 if ("PENDING".equals(status) && createdAge > PENDING_TTL_SECONDS) {
                     String agent = read(c, "agentUsername");
                     Companion companion = agent.isEmpty() ? null : companions.get(agent);
