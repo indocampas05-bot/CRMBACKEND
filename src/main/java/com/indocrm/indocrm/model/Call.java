@@ -31,6 +31,9 @@ public class Call {
     private String callMethod;
     private String callStatus;
     private String outcome;
+    private String dispositionId;
+    public String getDispositionId() { return dispositionId; }
+    public void setDispositionId(String value) { dispositionId = value; }
     private Integer duration;
     private String notes;
     private String remarks;

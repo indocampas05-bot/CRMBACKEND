@@ -91,4 +91,75 @@ class LocalSimMultiAgentTest {
         assertEquals(first.get("requestId"),calls.claimNextPendingCommand("pc-one","AGENTONE",true).get("requestId"));
         assertEquals(second.get("requestId"),calls.claimNextPendingCommand("pc-two","agenttwo",true).get("requestId"));
     }
+    @Test void recoverOwnPendingCallAndCancelWithoutDialing() {
+        calls.claimNextPendingCommand("pc-one","AgentOne",true);
+        var call = calls.createCommand(Map.of("action","DIAL","agentUsername","AgentOne","leadMobile","9000000000","leadId","LD-1"));
+        String id = (String)call.get("requestId");
+        assertEquals(id,calls.activeOutgoing("AgentOne").get("requestId"));
+        assertTrue(calls.activeOutgoing("agenttwo").isEmpty());
+        assertThrows(IllegalStateException.class, () -> calls.createCommand(Map.of("action","DIAL","agentUsername","AgentOne","leadMobile","9000000001")));
+        // A retry for the same number on another school is not the same call.
+        assertThrows(IllegalStateException.class, () -> calls.createCommand(Map.of("action","DIAL","agentUsername","AgentOne","leadMobile","9000000000","leadId","LD-2")));
+        assertEquals("CANCELLED",calls.createCommand(Map.of("action","HANGUP","parentRequestId",id),"AgentOne",false).get("status"));
+        assertTrue(calls.activeOutgoing("AgentOne").isEmpty());
+    }
+
+    @Test void hangupAcknowledgementDoesNotPretendPhoneEndedButExactLogCanFinalize() {
+        calls.claimNextPendingCommand("pc-one","AgentOne",true);
+        var call = calls.createCommand(Map.of("action","DIAL","agentUsername","AgentOne","leadMobile","9000000000","leadId","LD-1"));
+        String id = (String)call.get("requestId");
+        calls.claimNextPendingCommand("pc-one","AgentOne",true);
+        calls.updateStatus(id,"CONNECTED","");
+        var hangup = calls.createCommand(Map.of("action","HANGUP","parentRequestId",id),"AgentOne",false);
+        calls.updateStatus((String)hangup.get("followUpRequestId"),"COMPLETED","");
+        assertEquals(id,calls.activeOutgoing("AgentOne").get("requestId"));
+        var second = calls.createCommand(Map.of("action","HANGUP","parentRequestId",id),"AgentOne",false);
+        calls.updateStatus((String)second.get("followUpRequestId"),"COMPLETED","Phone log",12,true);
+        assertTrue(calls.activeOutgoing("AgentOne").isEmpty());
+        assertEquals(12,calls.getCommand(id).get("duration"));
+    }
+
+
+    @SuppressWarnings("unchecked")
+    @Test void powerLossReconnectFreezesTimerUntilOwnerConfirmsPhoneIdle() throws Exception {
+        calls.claimNextPendingCommand("pc-one","AgentOne",true);
+        calls.claimNextPendingCommand("pc-two","agenttwo",true);
+        String id = (String) calls.createCommand(Map.of("action","DIAL","agentUsername","AgentOne",
+            "leadMobile","9000000000","leadId","LD-1")).get("requestId");
+        calls.claimNextPendingCommand("pc-one","AgentOne",true);
+        calls.updateStatus(id,"CONNECTED","");
+        long now = System.currentTimeMillis();
+        var commandsField = LocalSimCallService.class.getDeclaredField("commands");
+        commandsField.setAccessible(true);
+        var command = ((Map<String,Map<String,Object>>)commandsField.get(calls)).get(id);
+        command.put("connectedAtMs",now-120000);
+        command.put("talkSegmentStartedAtMs",now-120000);
+        command.put("updatedAtMs",now-120000);
+        var companionsField = LocalSimCallService.class.getDeclaredField("companions");
+        companionsField.setAccessible(true);
+        Object pc = ((Map<?,?>)companionsField.get(calls)).get("AgentOne");
+        for (String field : List.of("lastSeenMs","lastBtTrueMs")) {
+            var f = pc.getClass().getDeclaredField(field);
+            f.setAccessible(true); f.setLong(pc,now-60000);
+        }
+        calls.claimNextPendingCommand("pc-one","AgentOne",true);
+        var old = calls.activeOutgoing("AgentOne");
+        assertEquals(true,old.get("recoveryRequired"));
+        assertEquals(60,old.get("duration"));
+        assertTrue(calls.recoverEndedCall("agenttwo",id).isEmpty());
+        assertThrows(IllegalStateException.class,() -> calls.createCommand(Map.of("action","DIAL",
+            "agentUsername","AgentOne","leadMobile","9000000001")));
+        var ended = calls.recoverEndedCall("AgentOne",id);
+        assertEquals("INTERRUPTED",ended.get("status"));
+        assertEquals(true,ended.get("durationUncertain"));
+        assertEquals(60,ended.get("duration"));
+        assertTrue(calls.activeOutgoing("AgentOne").isEmpty());
+        assertNotEquals(id,calls.createCommand(Map.of("action","DIAL","agentUsername","AgentOne",
+            "leadMobile","9000000001")).get("requestId"));
+        calls.updateStatus(id,"COMPLETED","stale timer",999,false);
+        assertEquals(60,calls.getCommand(id).get("duration"));
+        calls.updateStatus(id,"COMPLETED","phone log",85,true);
+        assertEquals(85,calls.getCommand(id).get("duration"));
+        assertEquals("COMPLETED",calls.getCommand(id).get("status"));
+    }
 }

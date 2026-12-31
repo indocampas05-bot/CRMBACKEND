@@ -18,6 +18,7 @@ public interface CallRepository extends MongoRepository<Call, String> {
     List<Call> findByLeadId(String leadId);
 
     Optional<Call> findFirstByRequestId(String requestId);
+    Optional<Call> findFirstByDispositionIdAndAgentUsername(String dispositionId, String agentUsername);
     
     List<Call> findByAgentUsername(String agentUsername);
     

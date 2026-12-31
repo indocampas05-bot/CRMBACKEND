@@ -11,6 +11,11 @@ public class LeadResponse {
     private String mobile;
     private String phoneNumber;
     private List<String> additionalMobiles;
+    private java.util.List<com.indocrm.indocrm.model.ContactNumber> namedContacts = new java.util.ArrayList<>();
+    public java.util.List<com.indocrm.indocrm.model.ContactNumber> getNamedContacts() { return namedContacts; }
+    public void setNamedContacts(java.util.List<com.indocrm.indocrm.model.ContactNumber> contacts) {
+        namedContacts = contacts == null ? new java.util.ArrayList<>() : contacts;
+    }
     private String email;
     private String category;
     private String campaign;
@@ -28,6 +33,18 @@ public class LeadResponse {
     private String district;
     private String area;
     private String uploadBatch;
+    // File-order metadata stored on MongoDB rather than the browser.
+    private java.util.List<String> excelColumns;
+    private Integer excelRowNumber;
+    private java.util.Date excelBatchAt;
+
+    public java.util.List<String> getExcelColumns() { return excelColumns; }
+    public void setExcelColumns(java.util.List<String> value) { excelColumns = value; }
+    public Integer getExcelRowNumber() { return excelRowNumber; }
+    public void setExcelRowNumber(Integer value) { excelRowNumber = value; }
+    public java.util.Date getExcelBatchAt() { return excelBatchAt; }
+    public void setExcelBatchAt(java.util.Date value) { excelBatchAt = value; }
+
     private String assignedDate;
 
     private Integer slNo;

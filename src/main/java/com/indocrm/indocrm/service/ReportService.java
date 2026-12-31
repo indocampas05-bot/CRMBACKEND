@@ -28,15 +28,17 @@ public class ReportService {
     private final CallRepository callRepository;
     private final TelecallerRepository telecallerRepository;
     private final PaymentRepository paymentRepository;
+    private final CallService callService;
 
     public ReportService(
             LeadRepository leadRepository,
             CallRepository callRepository,
-            TelecallerRepository telecallerRepository, PaymentRepository paymentRepository) {
+            TelecallerRepository telecallerRepository, PaymentRepository paymentRepository, CallService callService) {
         this.leadRepository = leadRepository;
         this.callRepository = callRepository;
         this.telecallerRepository = telecallerRepository;
         this.paymentRepository = paymentRepository;
+        this.callService=callService;
     }
 
     public Map<String, Object> myReport(String period, String from, String to) {
@@ -57,7 +59,7 @@ public class ReportService {
 
         // Read once for the complete batch rather than reloading the collections for each agent.
         List<Lead> allLeads = leadRepository.findAll();
-        List<Call> allCalls = callRepository.findAll();
+        List<Call> allCalls = callService.reportingCalls(null,null,null);
         List<Payment> payments = paymentRepository.findAll();
         return telecallerRepository.findAll().stream()
                 .filter(tc -> com.indocrm.indocrm.security.RoleUtil.isTelecallerFamily(com.indocrm.indocrm.security.RoleUtil.normalize(tc.getRole(), "TELECALLER")))
@@ -110,7 +112,7 @@ public class ReportService {
     }
 
     private Map<String, Object> buildReport(String username, String period, String from, String to) {
-        return buildReport(username, period, from, to, leadRepository.findAll(), callRepository.findAll(), username == null ? paymentRepository.findAll() : paymentRepository.findByCreatedBy(username));
+        return buildReport(username, period, from, to, leadRepository.findAll(), callService.reportingCalls(username,null,null), username == null ? paymentRepository.findAll() : paymentRepository.findByCreatedBy(username));
     }
 
     private Map<String, Object> buildReport(String username, String period, String from, String to,
@@ -119,14 +121,11 @@ public class ReportService {
 
         Telecaller profile = username == null ? null : telecallerRepository.findByUsername(username)
                 .orElseThrow(() -> new IllegalArgumentException("Telecaller not found"));
-        List<Lead> leads = allLeads.stream()
-                .filter(lead -> username == null || username.equals(safe(lead.getAssignedTo())))
-                .filter(lead -> inRange(lead.getCreatedAt(), range))
-                .collect(Collectors.toList());
-
-        List<Lead> allAssignedLeads = allLeads.stream()
-                .filter(lead -> username == null || username.equals(safe(lead.getAssignedTo())))
-                .collect(Collectors.toList());
+        List<Lead> allAssignedLeads=allLeads.stream()
+            .filter(l -> username==null || (TelecallerAccessService.ownerAllowed(l,username) &&
+                l.getDistrict()!=null && profile.getDistricts()!=null && profile.getDistricts().stream()
+                    .anyMatch(d->d!=null && d.trim().equalsIgnoreCase(l.getDistrict().trim())))).toList();
+        List<Lead> leads=allAssignedLeads.stream().filter(l->inRange(l.getCreatedAt(),range)).toList();
 
         List<Call> calls = allCalls.stream()
                 .filter(call -> username == null || username.equals(safe(call.getAgentUsername())))
@@ -138,28 +137,16 @@ public class ReportService {
                 .filter(call -> inRange(callTime(call), todayRange()))
                 .collect(Collectors.toList());
 
-        long availableLeads = profile == null ? allLeads.size() : allLeads.stream()
-                .filter(l -> l.getDistrict() != null && profile.getDistricts() != null &&
-                    profile.getDistricts().stream().anyMatch(d -> d != null && d.trim().equalsIgnoreCase(l.getDistrict().trim()))).count();
-
-        long followUps = allAssignedLeads.stream()
-                .filter(lead -> "FOLLOW-UP".equalsIgnoreCase(safe(lead.getStatus()))
-                        || "FOLLOW UP".equalsIgnoreCase(safe(lead.getStatus())))
-                .count();
-
-        long converted = allAssignedLeads.stream()
-                .filter(lead -> "CONVERTED".equalsIgnoreCase(safe(lead.getStatus())))
-                .count();
-
-        long interested = allAssignedLeads.stream()
-                .filter(lead -> "INTERESTED".equalsIgnoreCase(safe(lead.getStatus())))
-                .count();
+        long availableLeads=allAssignedLeads.size();
+        long followUps=allAssignedLeads.stream().filter(DashboardService::isOpenFollowup).count();
+        long converted=allAssignedLeads.stream().filter(l->"Client".equals(DashboardService.effectiveStatus(l.getSalesStage(),l.getStatus()))).count();
+        long interested=allAssignedLeads.stream().filter(l->"Interested".equals(DashboardService.effectiveStatus(l.getSalesStage(),l.getStatus()))).count();
 
         // same rule as CallService.buildStats: answered = talk time > 0; failed/cancelled/outcome_only are not calls
         calls = calls.stream().filter(this::isRealCall).collect(Collectors.toList());
         todayCalls = todayCalls.stream().filter(this::isRealCall).collect(Collectors.toList());
         long connected = calls.stream().filter(this::isConnected).count();
-        long missed = calls.stream().filter(CallMetrics::missed).count();
+        long missed = calls.stream().filter(CallMetrics::missedForReporting).count();
 
         Map<String, Object> summary = new LinkedHashMap<>();
         summary.put("totalLeads", leads.size());
@@ -168,7 +155,7 @@ public class ReportService {
         summary.put("verifiedPaymentsCollected", payments.stream()
             .filter(p -> username == null || username.equals(p.getCreatedBy()))
             .filter(p -> "Verified".equalsIgnoreCase(safe(p.getVerificationStatus())) ||
-                Set.of("verified","invoice generated","invoice sent to telecaller","completed","fully paid").contains(safe(p.getStatus()).toLowerCase(Locale.ROOT)))
+                (safe(p.getVerificationStatus()).isBlank() && Set.of("verified","invoice generated","invoice sent to telecaller","completed").contains(safe(p.getStatus()).toLowerCase(Locale.ROOT))))
             .mapToDouble(p -> p.getAmountPaid() == null ? 0.0 : p.getAmountPaid()).sum());
         summary.put("incomingCalls", calls.stream().filter(c -> "incoming".equalsIgnoreCase(safe(c.getDirection())) || safe(c.getRequestId()).startsWith("incoming-")).count());
         summary.put("outgoingCalls", calls.stream().filter(c -> !"incoming".equalsIgnoreCase(safe(c.getDirection())) && !safe(c.getRequestId()).startsWith("incoming-")).count());
@@ -188,7 +175,7 @@ public class ReportService {
         Map<String, Object> today = new LinkedHashMap<>();
         today.put("callsMade", todayCalls.size());
         today.put("connectedCalls", todayCalls.stream().filter(this::isConnected).count());
-        today.put("missedCalls", todayCalls.stream().filter(CallMetrics::missed).count());
+        today.put("missedCalls", todayCalls.stream().filter(CallMetrics::missedForReporting).count());
         today.put("talkSecs", todayCalls.stream().filter(CallMetrics::answered).mapToLong(c -> c.getDuration() == null ? 0 : Math.max(0,c.getDuration())).sum());
         Set<String> earlierContacted = allCalls.stream()
                 .filter(CallMetrics::real)
@@ -207,7 +194,7 @@ public class ReportService {
         Map<String, Long> statusCounts = allAssignedLeads.stream()
                 .collect(Collectors.groupingBy(
                         lead -> {
-                            String status = safe(lead.getStatus());
+                            String status = DashboardService.effectiveStatus(lead.getSalesStage(),lead.getStatus());
                             return status.isBlank() ? "Unspecified" : status;
                         },
                         LinkedHashMap::new,
@@ -366,7 +353,7 @@ public class ReportService {
     private boolean isRealCall(Call call) { return CallMetrics.real(call); }
 
     /** Answered = the client talked (duration > 0) or the call is marked connected. */
-    private boolean isConnected(Call call) { return CallMetrics.answered(call); }
+    private boolean isConnected(Call call) { return CallMetrics.answeredForReporting(call); }
 
     private boolean containsIgnoreCase(String value, String expected) {
         return safe(value).toLowerCase().contains(expected.toLowerCase());

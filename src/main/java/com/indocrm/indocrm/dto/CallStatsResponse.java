@@ -11,7 +11,7 @@ public class CallStatsResponse {
     private int interested;
     private int notInterested;
     private int callBack;
-    private int talkSecs;
+    private long talkSecs;
     private Map<String, Integer> statusCounts;
     private Map<String, Integer> outcomeCounts;
     
@@ -34,8 +34,8 @@ public class CallStatsResponse {
     public int getCallBack() { return callBack; }
     public void setCallBack(int callBack) { this.callBack = callBack; }
     
-    public int getTalkSecs() { return talkSecs; }
-    public void setTalkSecs(int talkSecs) { this.talkSecs = talkSecs; }
+    public long getTalkSecs() { return talkSecs; }
+    public void setTalkSecs(long talkSecs) { this.talkSecs = talkSecs; }
     
     public Map<String, Integer> getStatusCounts() { return statusCounts; }
     public void setStatusCounts(Map<String, Integer> statusCounts) { this.statusCounts = statusCounts; }

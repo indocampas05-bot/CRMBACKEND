@@ -32,25 +32,75 @@ public class CallService {
     private final LeadRepository leadRepository;
     private final LeadService leadService;
     private final LocalSimCallService localSimCallService;
+    private final org.springframework.data.mongodb.core.MongoTemplate mongo;
 
     public CallService(CallRepository callRepository, LeadRepository leadRepository, LeadService leadService,
-                       LocalSimCallService localSimCallService) {
+                       LocalSimCallService localSimCallService, org.springframework.data.mongodb.core.MongoTemplate mongo) {
         this.callRepository = callRepository;
         this.leadRepository = leadRepository;
         this.leadService = leadService;
         this.localSimCallService = localSimCallService;
+        this.mongo = mongo;
+    }
+
+    private void saveLeadDisposition(Call call, CallRequest request) {
+        if (call.getLeadId() == null || call.getLeadId().isBlank() ||
+                request.getOutcome() == null || request.getOutcome().isBlank()) return;
+        String id = request.getDispositionId();
+        if (id == null || id.isBlank()) {
+            // Legacy clients did not supply a submission ID. Retries of the same
+            // outcome/note on the same call must still be idempotent.
+            String payload = call.getId() + "|" + request.getOutcome() + "|" + request.getNotes() + "|" + request.getRemarks();
+            id = java.util.UUID.nameUUIDFromBytes(payload.getBytes(java.nio.charset.StandardCharsets.UTF_8)).toString();
+        }
+        leadService.saveCallDisposition(call.getLeadId(), request.getOutcome(), call.getAgentUsername(),
+            request.getNotes() == null ? request.getRemarks() : request.getNotes(),
+            request.getFollowUpDate(), request.getFollowUpNote(), "disposition:" + id);
+    }
+
+    private void validateDisposition(CallRequest request) {
+        if (request.getDispositionId() != null && !request.getDispositionId().matches("[0-9a-fA-F-]{36}"))
+            throw new IllegalArgumentException("Invalid disposition submission ID");
+        if (request.getOutcome() != null && (request.getOutcome().isBlank() || request.getOutcome().length() > 100))
+            throw new IllegalArgumentException("Invalid outcome");
+        if (request.getNotes() != null && request.getNotes().length() > 2000)
+            throw new IllegalArgumentException("Call notes too long");
+        if (request.getFollowUpNote() != null && request.getFollowUpNote().length() > 2000)
+            throw new IllegalArgumentException("Follow-up note too long");
+        if (request.getFollowUpDate() != null && request.getFollowUpDate().length() > 64)
+            throw new IllegalArgumentException("Invalid follow-up date");
     }
 
     @Transactional
-    public CallResponse createCall(CallRequest request) {
+    public synchronized CallResponse createCall(CallRequest request) {
+        validateDisposition(request);
         if (request.getLeadId() != null) leadService.assertLeadAccess(leadRepository.findByLeadId(request.getLeadId()).orElseThrow(() -> new RuntimeException("Lead not found")));
+
+        if (request.getDispositionId() != null) {
+            java.util.Optional<Call> retry = callRepository.findFirstByDispositionIdAndAgentUsername(
+                request.getDispositionId(), request.getAgentUsername());
+            if (retry.isPresent()) {
+                Call prior = retry.get();
+                if (!java.util.Objects.equals(prior.getLeadId(), request.getLeadId()))
+                    throw new IllegalArgumentException("Disposition belongs to a different lead");
+                saveLeadDisposition(prior, request);
+                return convertToResponse(prior);
+            }
+        }
 
         // One phone call = one record. A double click / retry sends the same requestId twice; the second
         // copy used to stay "initiated" forever and was counted as an extra (not answered) call.
         String requestId = request.getRequestId();
         if (requestId != null && !requestId.isBlank()) {
             java.util.Optional<Call> existing = callRepository.findFirstByRequestId(requestId);
-            if (existing.isPresent()) return convertToResponse(existing.get());
+            if (existing.isPresent()) {
+                Call prior = existing.get();
+                if (!java.util.Objects.equals(prior.getAgentUsername(), request.getAgentUsername()) ||
+                    !java.util.Objects.equals(prior.getLeadId(), request.getLeadId()))
+                    throw new org.springframework.security.access.AccessDeniedException("Call belongs to another lead or agent");
+                if (request.getOutcome() != null) return updateCall(prior.getId(), request);
+                return convertToResponse(prior);
+            }
         }
 
         // An outcome saved after the call (the telecaller moved to another lead and came back, refreshed
@@ -61,13 +111,14 @@ public class CallService {
             Call recent = findRecentCallWithoutOutcome(request.getLeadId(), request.getAgentUsername());
             if (recent != null) {
                 recent.setOutcome(request.getOutcome());
+                recent.setDispositionId(request.getDispositionId());
                 if (request.getInterestedIn() != null) recent.setInterestedIn(request.getInterestedIn());
                 if (request.getSentiment() != null) recent.setSentiment(request.getSentiment());
                 if (request.getNotes() != null) recent.setNotes(request.getNotes());
                 if (request.getRemarks() != null) recent.setRemarks(request.getRemarks());
                 recent.setUpdatedAt(new Date());
                 Call saved = callRepository.save(recent);
-                leadService.saveCallDisposition(request.getLeadId(), request.getOutcome(), request.getAgentUsername());
+                saveLeadDisposition(saved, request);
                 return convertToResponse(saved);
             }
         }
@@ -85,6 +136,7 @@ public class CallService {
         call.setCallMethod(request.getCallMethod());
         call.setCallStatus(request.getCallStatus() != null ? request.getCallStatus() : "ringing");
         call.setOutcome(request.getOutcome());
+        call.setDispositionId(request.getDispositionId());
         call.setDuration(request.getDuration());
         call.setRequestId(request.getRequestId());
         
@@ -133,7 +185,7 @@ public class CallService {
         }
         
         if (request.getOutcome() != null && request.getLeadId() != null) {
-            leadService.saveCallDisposition(request.getLeadId(), request.getOutcome(), call.getAgentUsername());
+            saveLeadDisposition(saved, request);
         } else if (request.getLeadId() != null) {
             leadService.recordActivity(request.getLeadId(), "CALL", "Call Panel", "Call Made", null, null, null,
                     "Call initiated to " + request.getCalledNumber(), request.getAgentUsername());
@@ -143,7 +195,8 @@ public class CallService {
     }
 
     @Transactional
-    public CallResponse updateCall(String id, CallRequest request) {
+    public synchronized CallResponse updateCall(String id, CallRequest request) {
+        validateDisposition(request);
         Call call = callRepository.findById(id)
                 .orElseThrow(() -> new RuntimeException("Call not found: " + id));
         if (call.getLeadId() != null && !call.getLeadId().isBlank()) leadService.assertLeadAccess(leadRepository.findByLeadId(call.getLeadId()).orElseThrow(() -> new RuntimeException("Lead not found")));
@@ -170,6 +223,7 @@ public class CallService {
         }
         if (request.getOutcome() != null) {
             call.setOutcome(request.getOutcome());
+            if (request.getDispositionId() != null) call.setDispositionId(request.getDispositionId());
         }
         if (request.getDuration() != null && !serverFinalized) {
             // never replace a real talk time by a smaller / zero value
@@ -212,7 +266,7 @@ public class CallService {
         Call updated = callRepository.save(call);
         
         if (request.getOutcome() != null && call.getLeadId() != null) {
-            leadService.saveCallDisposition(call.getLeadId(), request.getOutcome(), call.getAgentUsername());
+            saveLeadDisposition(updated, request);
         }
 
         return convertToResponse(updated);
@@ -253,31 +307,14 @@ public class CallService {
     }
 
     public CallStatsResponse getCallStats(String agentUsername) {
-        List<Call> calls;
-        if (agentUsername != null && !agentUsername.isEmpty()) {
-            calls = callRepository.findByAgentUsername(agentUsername);
-        } else {
-            calls = callRepository.findAll();
-        }
-
-        // "Today" is the Indian day; the server itself may run in UTC.
-        Calendar cal = Calendar.getInstance(TimeZone.getTimeZone("Asia/Kolkata"));
-        cal.set(Calendar.HOUR_OF_DAY, 0);
-        cal.set(Calendar.MINUTE, 0);
-        cal.set(Calendar.SECOND, 0);
-        cal.set(Calendar.MILLISECOND, 0);
-        Date todayStart = cal.getTime();
-
-        List<Call> todayCalls = calls.stream()
-                .filter(c -> c.getStartedAt() != null && !c.getStartedAt().before(todayStart))
-                .collect(Collectors.toList());
-        return buildStats(todayCalls);
+        Date[] range = periodRange("today");
+        return getCallStatsInRange(agentUsername, range[0], range[1]);
     }
 
     /** Stats for ONE telecaller, only for calls started in [start, end]. */
     public CallStatsResponse getCallStatsBetween(String agentUsername, Date start, Date end) {
         if (agentUsername == null || agentUsername.isBlank()) return buildStats(List.of());
-        return buildStats(callsOfAgentBetween(agentUsername, start, end));
+        return buildStats(reportingCalls(agentUsername, start, end));
     }
 
     /**
@@ -285,7 +322,7 @@ public class CallService {
      * only for calls started in [start, end]. Calls without an agent are ignored.
      */
     public Map<String, CallStatsResponse> getCallStatsByAgentBetween(Date start, Date end) {
-        Map<String, List<Call>> byAgent = callRepository.findByStartedAtBetween(start, end).stream()
+        Map<String, List<Call>> byAgent = reportingCalls(null, start, end).stream()
                 .filter(c -> c.getAgentUsername() != null && !c.getAgentUsername().isBlank())
                 // Canonical login username: never combine separate accounts.
                 .collect(Collectors.groupingBy(c -> c.getAgentUsername()));
@@ -325,60 +362,34 @@ public class CallService {
                 .orElse(null);
     }
 
-    private CallStatsResponse buildStats(List<Call> calls) {
-        CallStatsResponse stats = new CallStatsResponse();
+    private CallStatsResponse buildStats(List<Call> calls) { return CallMetrics.summarize(calls); }
 
-        Map<String, Integer> outcomeCounts = new HashMap<>();
-        Map<String, Integer> statusCounts = new HashMap<>();
-
-        int total = 0;
-        int answered = 0;
-        int notAnswered = 0;
-        int interested = 0;
-        int notInterested = 0;
-        int callBack = 0;
-        int talkSecs = 0;
-
-
-        for (Call call : calls) {
-            String status = call.getCallStatus() == null ? "" : call.getCallStatus().trim().toLowerCase();
-            if (!CallMetrics.real(call)) continue;
-            total++;
-
-            statusCounts.merge(status.isEmpty() ? "unknown" : status, 1, Integer::sum);
-
-            String outcome = call.getOutcome() == null ? null : call.getOutcome().trim();
-            if (outcome != null && !outcome.isEmpty()) {
-                outcomeCounts.merge(outcome, 1, Integer::sum);
-                if ("Interested".equalsIgnoreCase(outcome)) {
-                    interested++;
-                } else if ("Not Interested".equalsIgnoreCase(outcome)) {
-                    notInterested++;
-                } else if ("Call Back".equalsIgnoreCase(outcome)) {
-                    callBack++;
-                }
-            }
-
-            int seconds = call.getDuration() == null ? 0 : Math.max(0, call.getDuration());
-            if (CallMetrics.answered(call)) {
-                // talk time > 0 = the client answered, whatever the status text says
-                answered++;
-                talkSecs += seconds;
-            } else if (CallMetrics.missed(call)) {
-                notAnswered++;
-            }
+    /** Single reporting read shared by dashboards and period stats. Project only needed fields. */
+    public List<Call> reportingCalls(String agent, Date start, Date end) {
+        var criteria = new java.util.ArrayList<org.springframework.data.mongodb.core.query.Criteria>();
+        if (agent != null) criteria.add(org.springframework.data.mongodb.core.query.Criteria.where("agentUsername").is(agent));
+        if (start != null || end != null) {
+            var started = org.springframework.data.mongodb.core.query.Criteria.where("startedAt");
+            var created = org.springframework.data.mongodb.core.query.Criteria.where("createdAt");
+            if (start != null) { started.gte(start); created.gte(start); }
+            if (end != null) { started.lte(end); created.lte(end); }
+            criteria.add(new org.springframework.data.mongodb.core.query.Criteria().orOperator(started,
+                new org.springframework.data.mongodb.core.query.Criteria().andOperator(
+                    org.springframework.data.mongodb.core.query.Criteria.where("startedAt").is(null), created)));
         }
-
-        stats.setTotalCalls(total);
-        stats.setAnswered(answered);
-        stats.setNotAnswered(notAnswered);
-        stats.setInterested(interested);
-        stats.setNotInterested(notInterested);
-        stats.setCallBack(callBack);
-        stats.setTalkSecs(talkSecs);
-        stats.setStatusCounts(statusCounts);
-        stats.setOutcomeCounts(outcomeCounts);
-        return stats;
+        var q = new org.springframework.data.mongodb.core.query.Query();
+        if (!criteria.isEmpty()) q.addCriteria(new org.springframework.data.mongodb.core.query.Criteria().andOperator(
+            criteria.toArray(new org.springframework.data.mongodb.core.query.Criteria[0])));
+        for (String f : List.of("requestId","serverFinalized","agentUsername","agentName","direction","leadId","leadName","leadMobile",
+                "callStatus","outcome","duration","startedAt","createdAt","updatedAt")) q.fields().include(f);
+        var rows = new java.util.ArrayList<Call>();
+        // Snapshot first: if a live call ends during this query, the final database row takes precedence.
+        for (Call c : localSimCallService.liveReportingCalls(agent)) {
+            Date at = CallMetrics.date(c);
+            if ((start == null || !at.before(start)) && (end == null || !at.after(end))) rows.add(c);
+        }
+        rows.addAll(mongo.find(q,Call.class));
+        return CallMetrics.unique(rows);
     }
 
     private static boolean isNotAnsweredStatus(String status) {
@@ -424,10 +435,7 @@ public class CallService {
 
     /** Stats of one telecaller (or everyone when agentUsername is blank) inside [start, end]. */
     public CallStatsResponse getCallStatsInRange(String agentUsername, Date start, Date end) {
-        List<Call> calls = (agentUsername == null || agentUsername.isBlank())
-                ? callRepository.findByStartedAtBetween(start, end)
-                : callsOfAgentBetween(agentUsername, start, end);
-        return buildStats(calls);
+        return buildStats(reportingCalls(agentUsername == null || agentUsername.isBlank() ? null : agentUsername, start, end));
     }
 
     /** today / week / month / year in one call - used by the "period tabs" of every dashboard. */

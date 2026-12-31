@@ -73,6 +73,15 @@ public class LeadController {
         return ResponseEntity.ok(response);
     }
 
+    // Append a named contact to this school without rewriting the existing Excel row.
+    @PostMapping("/{leadId}/contacts")
+    @PreAuthorize("hasAnyRole('SUPER_ADMIN','ADMIN','TELECALLER')")
+    public ResponseEntity<LeadResponse> addNamedContact(
+            @PathVariable String leadId, @RequestBody Map<String,String> body) {
+        return ResponseEntity.ok(leadService.addNamedContact(leadId,
+                body == null ? null : body.get("name"), body == null ? null : body.get("number")));
+    }
+
     // Update all contact numbers on an existing lead. Does not create a new lead.
     @PutMapping("/{leadId}/phone-numbers")
     public ResponseEntity<LeadResponse> updatePhoneNumbers(

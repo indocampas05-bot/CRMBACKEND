@@ -180,7 +180,7 @@ public class PipelineService {
         validate(from,to);if(!COLUMNS.contains(column)&&!"All Leads".equals(column))throw bad("Invalid lead stage");
         Map<String,String> names=names();
         List<Row> filtered=snapshot(scope(a,employee),false).values().stream()
-            .filter(r->"All Leads".equals(column)||column.equals(r.outcome)||column.equals(r.stage)).filter(r->matches(r.lead,search))
+            .filter(r->PipelineStatus.showInColumn(column,r.outcome,r.stage)).filter(r->matches(r.lead,search))
             .filter(r-> (from==null&&to==null)||in(day(column.equals(r.outcome)?r.outcomeAt:r.stageAt),from,to))
             .sorted(Comparator.comparing((Row r)->nz(column.equals(r.outcome)?r.outcomeAt:r.stageAt)).reversed().thenComparing(r->r.lead.getId())).toList();
         int bounded=Math.min(100,Math.max(1,size)); int start=(int)Math.min((long)Math.max(page,0)*bounded,filtered.size());

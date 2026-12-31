@@ -91,11 +91,43 @@ public class LocalSimCallController {
         return ResponseEntity.ok(localSimCallService.activeRecordingCall(user));
     }
 
+    @PostMapping("/{requestId}/recover-ended")
+    public ResponseEntity<?> recoverEnded(@PathVariable String requestId,
+            @RequestBody(required = false) Map<String,Object> request) {
+        String user = crmUser(auth());
+        if (user == null) return ResponseEntity.status(HttpStatus.UNAUTHORIZED).build();
+        if (request == null || !Boolean.TRUE.equals(request.get("phoneIdleConfirmed")))
+            return ResponseEntity.badRequest().body(Map.of("message", "Confirm that the phone is no longer in a call."));
+        try {
+            Map<String,Object> result = localSimCallService.recoverEndedCall(user, requestId);
+            return result.isEmpty() ? ResponseEntity.status(HttpStatus.NOT_FOUND).build() : ResponseEntity.ok(result);
+        } catch (IllegalStateException ex) {
+            return ResponseEntity.status(HttpStatus.CONFLICT).body(Map.of("message", ex.getMessage()));
+        }
+    }
+
+    @GetMapping("/outgoing/active")
+    public ResponseEntity<?> activeOutgoing() {
+        String user = crmUser(auth());
+        if (user == null) return ResponseEntity.status(HttpStatus.UNAUTHORIZED).build();
+        return ResponseEntity.ok(localSimCallService.activeOutgoing(user));
+    }
+
     @GetMapping("/incoming/active")
     public ResponseEntity<?> activeIncoming() {
         String user = crmUser(auth());
         if (user == null) return ResponseEntity.status(HttpStatus.UNAUTHORIZED).build();
         return ResponseEntity.ok(localSimCallService.activeIncoming(user));
+    }
+
+    @GetMapping("/incoming/active/matches")
+    public ResponseEntity<?> activeIncomingMatches(@RequestParam String requestId) {
+        String user = crmUser(auth());
+        if (user == null) return ResponseEntity.status(HttpStatus.UNAUTHORIZED).build();
+        Map<String,Object> active = localSimCallService.activeIncoming(user);
+        if (active.isEmpty() || !requestId.equals(active.get("requestId")))
+            return ResponseEntity.status(HttpStatus.NOT_FOUND).body(Map.of("message","This incoming call has ended"));
+        return ResponseEntity.ok(incomingDisposition.activeMatches(String.valueOf(active.get("leadMobile"))));
     }
 
     @GetMapping("/incoming/pending")

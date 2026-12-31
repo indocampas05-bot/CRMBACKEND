@@ -21,7 +21,8 @@ public class IncomingDispositionService {
     private final TelecallerAccessService access;
     private final LeadService leads;
     private static final Set<String> OUTCOMES = Set.of("Interested", "Not Interested", "Call Back",
-        "General Enquiry", "Existing Customer", "Wrong Number", "Personal / Other", "Missed", "Rejected");
+        "General Enquiry", "Existing Customer", "Client", "Convey to Management", "Already Software Using",
+        "No Need", "Answering but Not Responded", "Wrong Number", "Personal / Other", "Missed", "Rejected");
     public IncomingDispositionService(MongoTemplate mongo, CallRepository calls, TelecallerAccessService access, LeadService leads) {
         this.mongo = mongo; this.calls = calls; this.access = access; this.leads = leads;
     }
@@ -59,6 +60,9 @@ public class IncomingDispositionService {
         r.put("leadId", l.getLeadId()); r.put("name", text(l.getName())); r.put("school", text(l.getSchool()));
         r.put("district", text(l.getDistrict())); return r;
     }
+    public List<Map<String,Object>> activeMatches(String phone) {
+        return matches(phone).stream().map(IncomingDispositionService::leadView).toList();
+    }
     // Save the call itself independently of the browser; later duration updates do not overwrite notes.
     public synchronized void persist(Map<String,Object> c, String status, int seconds) {
         String id = text(c.get("requestId")), agent = text(c.get("agentUsername")), phone = text(c.get("leadMobile"));
@@ -66,8 +70,9 @@ public class IncomingDispositionService {
         Date started = new Date(((Number)c.get("createdAtMs")).longValue());
         Date now = new Date();
         String result = switch(status) {
+            case "INTERRUPTED" -> Boolean.TRUE.equals(c.get("answered")) ? "interrupted_answered" : "interrupted";
             case "REJECTED" -> "rejected"; case "FAILED" -> "failed"; case "CANCELLED" -> "cancelled";
-            default -> seconds > 0 ? "ended" : "no_answer";
+            default -> seconds > 0 ? "ended" : Boolean.TRUE.equals(c.get("answered")) ? "answered" : "no_answer";
         };
         Optional<Call> old = calls.findFirstByRequestId(id);
         String rowId = old.map(Call::getId).orElse(id);
@@ -93,7 +98,7 @@ public class IncomingDispositionService {
     }
     public List<Map<String,Object>> pending(String username) {
         Query q = Query.query(new Criteria().andOperator(own(username), Criteria.where("incomingDispositionSaved").ne(true)))
-            .with(Sort.by(Sort.Direction.ASC,"endedAt")).limit(25);
+            .with(Sort.by(Sort.Direction.DESC,"endedAt")).limit(25);
         List<Call> rows = mongo.find(q,Call.class);
         List<Map<String,Object>> result = new ArrayList<>();
         for (int i=0; i<rows.size(); i++) result.add(view(rows.get(i), i==0));
@@ -103,11 +108,12 @@ public class IncomingDispositionService {
         Query q=Query.query(own(username)).with(Sort.by(Sort.Direction.DESC,"endedAt")).limit(100);
         return mongo.find(q,Call.class).stream().map(c -> view(c,false)).toList();
     }
-    public Map<String,Object> save(String username, String id, Map<String,Object> data) {
+    public synchronized Map<String,Object> save(String username, String id, Map<String,Object> data) {
         if (data == null) throw new ResponseStatusException(HttpStatus.BAD_REQUEST,"Missing details");
         Query q = Query.query(new Criteria().andOperator(own(username),Criteria.where("requestId").is(id)));
         Call existing = mongo.findOne(q,Call.class);
         if (existing == null) throw new ResponseStatusException(HttpStatus.NOT_FOUND,"Incoming call not found");
+        if (Boolean.TRUE.equals(existing.getIncomingDispositionSaved())) return view(existing,false);
         String leadId = bounded(data,"leadId",150), name = bounded(data,"callerName",150),
             organisation = bounded(data,"organisation",200), outcome = bounded(data,"outcome",100),
             notes = bounded(data,"notes",2000);
@@ -125,9 +131,14 @@ public class IncomingDispositionService {
         // Idempotent submit: one call row, no second call and no overwrite of finalized timing.
         Query unsaved=Query.query(new Criteria().andOperator(own(username),Criteria.where("requestId").is(id),
             Criteria.where("incomingDispositionSaved").ne(true)));
-        long changed = mongo.updateFirst(unsaved,u,Call.class).getModifiedCount();
+        if (!leadId.isBlank()) {
+            String fingerprint = id + "|" + outcome + "|" + notes;
+            String eventId = "incoming-disposition:" + java.util.UUID.nameUUIDFromBytes(
+                fingerprint.getBytes(java.nio.charset.StandardCharsets.UTF_8));
+            leads.saveCallDisposition(leadId, outcome, username, notes, "", "", eventId);
+        }
+        mongo.updateFirst(unsaved,u,Call.class);
         Call saved=mongo.findOne(q,Call.class);
-        if (changed > 0 && !leadId.isBlank()) leads.saveCallDisposition(leadId, outcome, username);
         try {
             mongo.updateFirst(Query.query(Criteria.where("_id").is(id).and("agentUsername").is(username)),
                 new Update().set("leadId",saved.getLeadId()).set("leadName",saved.getLeadName())

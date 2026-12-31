@@ -16,6 +16,15 @@ public class CallRequest {
     private String callMethod; // "manual", "webrtc", "direct"
     private String callStatus;
     private String outcome;
+    private String dispositionId;
+    private String followUpDate;
+    private String followUpNote;
+    public String getDispositionId() { return dispositionId; }
+    public void setDispositionId(String value) { dispositionId = value; }
+    public String getFollowUpDate() { return followUpDate; }
+    public void setFollowUpDate(String value) { followUpDate = value; }
+    public String getFollowUpNote() { return followUpNote; }
+    public void setFollowUpNote(String value) { followUpNote = value; }
     private Integer duration;
     private String requestId;
     private String notes;

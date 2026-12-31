@@ -15,7 +15,7 @@ public final class PipelineStatus {
     }
     public static String stage(String value) {
         return switch (key(value)) {
-            case "not interested", "rejected lead" -> "Not Interested";
+            case "not interested", "rejected lead", "no need" -> "Not Interested";
             case "interested" -> "Interested";
             case "demo", "demo scheduled", "demo scheduling" -> "Demo";
             case "quotation", "quotation sent" -> "Quotation";
@@ -28,9 +28,16 @@ public final class PipelineStatus {
     public static String outcome(String value) {
         return switch (key(value)) {
             case "no answer", "not answer", "not answered", "not answering", "no incoming", "not reachable / out of order", "not existing", "missed", "busy", "rejected", "wrong number" -> "Not Answering";
-            case "answering", "answered", "connected", "interested", "not interested", "call back", "callback", "follow up", "general enquiry", "existing customer", "personal / other" -> "Answering";
+            case "answering", "answered", "connected", "interested", "not interested", "call back", "callback", "follow up", "general enquiry", "existing customer", "personal / other", "client", "converted", "convey to management", "already software using", "no need", "answering but not responded" -> "Answering";
             default -> "";
         };
+    }
+    /** Answering is the reachability axis. Once a lead has a sales stage, present it in
+     * that stage instead of repeating it in the unclassified Answering lead list. */
+    public static boolean showInColumn(String column, String callOutcome, String salesStage) {
+        if ("All Leads".equals(column)) return true;
+        if ("Answering".equals(column)) return column.equals(callOutcome) && (salesStage == null || salesStage.isBlank());
+        return column.equals(callOutcome) || column.equals(salesStage);
     }
     public static void apply(Lead lead, String status, Date at) {
         String call = outcome(status), stage = stage(status);

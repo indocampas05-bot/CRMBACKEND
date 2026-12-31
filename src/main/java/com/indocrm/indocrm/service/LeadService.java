@@ -32,6 +32,10 @@ import org.springframework.data.domain.Pageable;
 import org.springframework.data.mongodb.core.MongoTemplate;
 import org.springframework.data.mongodb.core.query.Criteria;
 import org.springframework.data.mongodb.core.query.Query;
+import org.springframework.data.mongodb.core.query.Update;
+import org.springframework.http.HttpStatus;
+import org.springframework.web.server.ResponseStatusException;
+import com.indocrm.indocrm.model.ContactNumber;
 import org.springframework.security.core.Authentication;
 import org.springframework.security.core.context.SecurityContextHolder;
 import org.springframework.stereotype.Service;
@@ -263,7 +267,7 @@ public class LeadService {
     // ===================== UPDATE LEAD PHONE NUMBERS =====================
     // The lead identity never changes. Phone numbers are normalized, de-duplicated,
     // and stored on the same MongoDB lead document.
-    public LeadResponse updatePhoneNumbers(String leadId, List<String> requestedNumbers) {
+    public synchronized LeadResponse updatePhoneNumbers(String leadId, List<String> requestedNumbers) {
         Lead lead = leadRepository.findByLeadId(leadId)
                 .orElseThrow(() -> new RuntimeException("Lead not found with ID: " + leadId));
         assertLeadAccess(lead);
@@ -294,19 +298,40 @@ public class LeadService {
                 ? new ArrayList<>(normalized.subList(2, normalized.size()))
                 : new ArrayList<>());
 
+        if (lead.getNamedContacts() != null) {
+            lead.setNamedContacts(lead.getNamedContacts().stream()
+                    .filter(c -> normalized.contains(LeadUpdateText.number(c.getNumber())))
+                    .collect(Collectors.toCollection(ArrayList::new)));
+        }
+
         // Keep existing Excel phone columns in sync so old imported values do not
         // reappear in the Call Panel after a number is edited.
         if (lead.getExcelData() != null) {
             int phoneIndex = 0;
             for (Map.Entry<String, Object> entry : lead.getExcelData().entrySet()) {
                 String key = entry.getKey() == null ? "" : entry.getKey().toLowerCase();
-                boolean phoneColumn = (key.contains("mobile") || key.contains("phone")
-                        || key.contains("contact") || key.contains("whatsapp")
-                        || key.contains("telephone") || key.contains("tel"))
-                        && !key.contains("follow") && !key.contains("duration");
+                boolean phoneColumn = ExactLeadRows.phoneColumn(key);
                 if (phoneColumn) {
                     entry.setValue(phoneIndex < normalized.size() ? normalized.get(phoneIndex++) : "");
                 }
+            }
+        }
+
+        if (lead.getExcelColumns() != null && lead.getNotes() != null) {
+            try {
+                Map<String,Object> record=UP_JSON_MAPPER.readValue(lead.getNotes(),
+                        new com.fasterxml.jackson.core.type.TypeReference<LinkedHashMap<String,Object>>() {});
+                List<String> phoneColumns=lead.getExcelColumns().stream().filter(ExactLeadRows::phoneColumn).collect(Collectors.toList());
+                for(int i=0;i<phoneColumns.size();i++){
+                    String value=i>=normalized.size()?"":normalized.get(i);
+                    if(i==phoneColumns.size()-1 && normalized.size()>phoneColumns.size())
+                        value=String.join(" / ",normalized.subList(i,normalized.size()));
+                    record.put(phoneColumns.get(i),value);
+                    if(lead.getExcelData()!=null&&lead.getExcelData().containsKey(phoneColumns.get(i))) lead.getExcelData().put(phoneColumns.get(i),value);
+                }
+                lead.setNotes(UP_JSON_MAPPER.writeValueAsString(record));
+            } catch(Exception ex) {
+                throw new IllegalArgumentException("Could not update the Excel phone columns. Reload the lead and retry.");
             }
         }
 
@@ -329,7 +354,7 @@ public class LeadService {
     }
 
     // ===================== UPDATE LEAD =====================
-    public LeadResponse updateLead(String leadId, LeadRequest request) {
+    public synchronized LeadResponse updateLead(String leadId, LeadRequest request) {
         Lead lead = leadRepository.findByLeadId(leadId)
                 .orElseThrow(() -> new RuntimeException("Lead not found with ID: " + leadId));
         assertLeadAccess(lead);
@@ -340,7 +365,12 @@ public class LeadService {
         String username = currentUsernameOr("System");
 
         if (request.getName() != null) lead.setName(request.getName());
-        if (request.getMobile() != null) { lead.setMobile(request.getMobile()); lead.setPhoneNumber(request.getMobile()); }
+        if (request.getMobile() != null) {
+            boolean mirror = lead.getExcelColumns() == null || lead.getPhoneNumber() == null ||
+                    java.util.Objects.equals(lead.getPhoneNumber(),lead.getMobile());
+            lead.setMobile(request.getMobile());
+            if (mirror) lead.setPhoneNumber(request.getMobile());
+        }
         if (request.getEmail() != null) lead.setEmail(request.getEmail());
         if (request.getCategory() != null) lead.setCategory(request.getCategory());
         if (request.getCampaign() != null) lead.setCampaign(request.getCampaign());
@@ -357,6 +387,23 @@ public class LeadService {
             // Call Panel saves UP1, UP2 ... UPn inside the notes JSON - mirror them into the
             // Excel snapshot so the Leads / district table (Super Admin + Telecaller) shows them.
             syncUpdateEntriesToExcelData(lead, request.getNotes());
+            if(admin && lead.getExcelColumns()!=null) {
+                try {
+                    Map<String,String> row=UP_JSON_MAPPER.readValue(request.getNotes(),
+                        new com.fasterxml.jackson.core.type.TypeReference<LinkedHashMap<String,String>>() {});
+                    List<String> nums=ExactLeadRows.numbers(row);
+                    lead.setMobile(nums.isEmpty()?"":nums.get(0));
+                    lead.setPhoneNumber(nums.size()>1?nums.get(1):nums.isEmpty()?"":nums.get(0));
+                    lead.setAdditionalMobiles(nums.size()>2?new ArrayList<>(nums.subList(2,nums.size())):new ArrayList<>());
+                    String school=ExactLeadRows.school(row);
+                    lead.setSchool(school);
+                    lead.setName(school.isBlank()?"Unnamed school (Excel row "+lead.getExcelRowNumber()+")":school);
+                    lead.setSchoolAddress(ExactLeadRows.field(row,"schooladdress","address","fulladdress","postaladdress"));
+                    Map<String,Object> mirror=new LinkedHashMap<>();
+                    row.forEach((k,v)->{if(!k.contains(".")&&!k.startsWith("$")&&k.indexOf((char)0)<0)mirror.put(k,v);});
+                    lead.setExcelData(mirror);
+                }catch(Exception ex){throw new IllegalArgumentException("Could not read the edited Excel row.");}
+            }
         }
         if (admin && request.getDistrict() != null) lead.setDistrict(request.getDistrict());
         if (request.getArea() != null) lead.setArea(request.getArea());
@@ -407,70 +454,123 @@ public class LeadService {
     }
 
     // ===================== ADD NEXT UPn UPDATE (atomic, saved in MongoDB) =====================
-    public LeadResponse addLeadUpdate(String leadId, String text) {
-        if (text == null || text.trim().isEmpty()) {
-            throw new RuntimeException("Update text is required");
-        }
-        String updateText = text.trim();
+    public synchronized LeadResponse addLeadUpdate(String leadId, String text) {
+        if (text == null || text.trim().isEmpty() || text.trim().length() > 2000)
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Enter an update of up to 2000 characters");
+        return mutateCallLead(leadId, (lead, now) -> {
+            appendLeadUpdate(lead, text.trim(), now, null, "TELECALLER_UPDATE", currentUsernameOr("System"));
+            return true;
+        });
+    }
 
-        Lead lead = leadRepository.findByLeadId(leadId)
-                .orElseThrow(() -> new RuntimeException("Lead not found with ID: " + leadId));
-        assertLeadAccess(lead);
+    /** Add a contact to the same lead, preserving the original imported columns and primary number. */
+    public synchronized LeadResponse addNamedContact(String leadId, String name, String rawNumber) {
+        String person = LeadUpdateText.clean(name);
+        String number = LeadUpdateText.number(rawNumber);
+        if (person.isEmpty() || person.length() > 150 || number.isEmpty())
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Enter a contact name and a valid 10-digit Indian phone number");
+        return mutateCallLead(leadId, (lead, now) -> {
+            List<ContactNumber> contacts = new ArrayList<>(lead.getNamedContacts() == null ? List.of() : lead.getNamedContacts());
+            ContactNumber old = contacts.stream().filter(c -> number.equals(LeadUpdateText.number(c.getNumber()))).findFirst().orElse(null);
+            boolean known = getAllLeadPhoneNumbers(lead).stream().anyMatch(n -> number.equals(LeadUpdateText.number(n)));
+            if (old != null && person.equals(old.getContactPerson()) && known) return false;
+            if (old == null && contacts.size() >= 100)
+                throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Maximum 100 named contacts per lead");
+            String previous = old == null ? "" : old.getContactPerson();
+            if (old == null) {
+                old = new ContactNumber(number, "Additional contact", person);
+                old.setId(java.util.UUID.randomUUID().toString());
+                contacts.add(old);
+            } else old.setContactPerson(person);
+            lead.setNamedContacts(contacts);
+            if (!known) {
+                List<String> additional = new ArrayList<>(lead.getAdditionalMobiles() == null ? List.of() : lead.getAdditionalMobiles());
+                additional.add(number);
+                lead.setAdditionalMobiles(additional);
+            }
+            recordActivity(lead, "PHONE_NUMBERS_UPDATED", "Call Panel", "Named contact saved", "namedContacts",
+                    previous, person + " — " + number, "Additional school contact saved", currentUsernameOr("System"));
+            return true;
+        });
+    }
 
-        // 1) existing notes JSON
-        Map<String, Object> record = new LinkedHashMap<>();
+    private Map<String,Object> readUpdateRecord(Lead lead) {
+        Map<String,Object> record = new LinkedHashMap<>();
         String notes = lead.getNotes();
-        if (notes != null && !notes.trim().isEmpty()) {
-            String t = notes.trim();
+        if (notes != null && !notes.isBlank()) {
             try {
-                if (t.startsWith("{")) {
-                    record.putAll(UP_JSON_MAPPER.readValue(t,
-                            new com.fasterxml.jackson.core.type.TypeReference<LinkedHashMap<String, Object>>() {}));
-                } else {
-                    record.put("Legacy Note", notes);
-                }
-            } catch (Exception e) {
-                record.put("Legacy Note", notes);
-            }
+                if (notes.trim().startsWith("{")) record.putAll(UP_JSON_MAPPER.readValue(notes,
+                    new com.fasterxml.jackson.core.type.TypeReference<LinkedHashMap<String,Object>>() {}));
+                else record.put("Legacy Note", notes);
+            } catch (Exception e) { record.put("Legacy Note", notes); }
         }
+        return record;
+    }
 
-        // 2) next number = highest UPn anywhere (notes JSON, excelData, legacy up1..up5) + 1
+    private void writeUpdateRecord(Lead lead, Map<String,Object> record) {
+        try { lead.setNotes(UP_JSON_MAPPER.writeValueAsString(record)); }
+        catch (Exception e) { throw new IllegalStateException("Could not save lead update", e); }
+        syncUpdateEntriesToExcelData(lead, lead.getNotes());
+    }
+
+    private void appendLeadUpdate(Lead lead, String text, Date now, String eventId, String type, String actor) {
+        Map<String,Object> record = readUpdateRecord(lead);
         int max = 0;
-        for (Map.Entry<String, Object> e : record.entrySet()) {
+        for (Map.Entry<String,Object> e : record.entrySet())
             if (hasText(e.getValue())) max = Math.max(max, upNumber(e.getKey()));
-        }
-        if (lead.getExcelData() != null) {
-            for (Map.Entry<String, Object> e : lead.getExcelData().entrySet()) {
-                if (hasText(e.getValue())) max = Math.max(max, upNumber(e.getKey()));
-            }
-        }
+        if (lead.getExcelData() != null) for (Map.Entry<String,Object> e : lead.getExcelData().entrySet())
+            if (hasText(e.getValue())) max = Math.max(max, upNumber(e.getKey()));
         if (hasText(lead.getUp1())) max = Math.max(max, 1);
         if (hasText(lead.getUp2())) max = Math.max(max, 2);
         if (hasText(lead.getUp3())) max = Math.max(max, 3);
         if (hasText(lead.getUp4())) max = Math.max(max, 4);
         if (hasText(lead.getUp5())) max = Math.max(max, 5);
+        if (max >= 9999) throw new ResponseStatusException(HttpStatus.CONFLICT, "Update history is full");
+        String key = "UP" + (max + 1);
+        String textAt = LeadUpdateText.at(now, text);
+        // Reuse the original (possibly blank) UP key spelling; never replace a populated UP.
+        String target = record.keySet().stream().filter(k -> upNumber(k) == upNumber(key)).findFirst().orElse(key);
+        record.put(target, textAt);
+        writeUpdateRecord(lead, record);
+        recordActivity(lead, type, "Call Panel", "Update added", key, null, textAt, key + " added", actor);
+        LeadActivity activity = lead.getActivityHistory().get(lead.getActivityHistory().size()-1);
+        activity.setCreatedAt(now);
+        activity.setId(eventId == null ? java.util.UUID.randomUUID().toString() : eventId);
+    }
 
-        String updateKey = "UP" + (max + 1);
-        record.put(updateKey, updateText);
-
-        String json;
-        try {
-            json = UP_JSON_MAPPER.writeValueAsString(record);
-        } catch (Exception e) {
-            throw new RuntimeException("Could not save update: " + e.getMessage());
+    // Compare the exact snapshot before committing, retry if another operation saved first.
+    // One Mongo update commits the UP, contact/status fields and the new activity entries together.
+    private LeadResponse mutateCallLead(String leadId, java.util.function.BiFunction<Lead,Date,Boolean> mutation) {
+        for (int attempt = 0; attempt < 5; attempt++) {
+            Lead lead = leadRepository.findByLeadId(leadId).orElseThrow(() ->
+                    new ResponseStatusException(HttpStatus.NOT_FOUND, "Lead not found"));
+            assertLeadAccess(lead);
+            Date previousTime = lead.getUpdatedAt();
+            String previousNotes = lead.getNotes(), previousOwner = lead.getAssignedTo();
+            int historySize = lead.getActivityHistory() == null ? 0 : lead.getActivityHistory().size();
+            Date now = new Date(Math.max(System.currentTimeMillis(), previousTime == null ? 0 : previousTime.getTime()+1));
+            if (!mutation.apply(lead, now)) return convertToResponse(lead);
+            lead.setUpdatedAt(now);
+            Query query = Query.query(Criteria.where("_id").is(lead.getId())
+                    .and("updatedAt").is(previousTime).and("notes").is(previousNotes)
+                    .and("assignedTo").is(previousOwner));
+            Update update = new Update().set("notes", lead.getNotes())
+                    .set("excelData", lead.getExcelData())
+                    .set("up1", lead.getUp1()).set("up2", lead.getUp2()).set("up3", lead.getUp3())
+                    .set("up4", lead.getUp4()).set("up5", lead.getUp5())
+                    .set("namedContacts", lead.getNamedContacts()).set("additionalMobiles",lead.getAdditionalMobiles())
+                    .set("status",lead.getStatus()).set("callOutcome",lead.getCallOutcome())
+                    .set("salesStage",lead.getSalesStage()).set("callOutcomeAt",lead.getCallOutcomeAt())
+                    .set("salesStageAt",lead.getSalesStageAt()).set("assignedTo",lead.getAssignedTo())
+                    .set("tcNextRefollowupDate",lead.getTcNextRefollowupDate()).set("updatedAt",now);
+            // Some legacy documents have a null history array; $push cannot append to null.
+            // Replace history under the same snapshot guard instead.
+            if (lead.getActivityHistory() != null && lead.getActivityHistory().size() > historySize)
+                update.set("activityHistory", lead.getActivityHistory());
+            if (mongoTemplate.updateFirst(query, update, Lead.class).getMatchedCount() == 1)
+                return convertToResponse(lead);
         }
-
-        // 3) save to MongoDB
-        lead.setNotes(json);
-        syncUpdateEntriesToExcelData(lead, json);
-        lead.setUpdatedAt(new Date());
-        Lead saved = leadRepository.save(lead);
-
-        recordActivity(saved, "TELECALLER_UPDATE", "Telecaller", "Update added", updateKey,
-                null, updateText, updateKey + " added", currentUsernameOr("System"));
-        saved = leadRepository.save(saved);
-
-        return convertToResponse(saved);
+        throw new ResponseStatusException(HttpStatus.CONFLICT, "Lead changed during save. Please retry.");
     }
 
     // ===================== TELECALLER UPDATES (UP1, UP2, ... UPn) =====================
@@ -1031,6 +1131,7 @@ public class LeadService {
         response.setMobile(lead.getMobile());
         response.setPhoneNumber(lead.getPhoneNumber());
         response.setAdditionalMobiles(lead.getAdditionalMobiles());
+        response.setNamedContacts(lead.getNamedContacts());
         response.setEmail(lead.getEmail());
         response.setCategory(lead.getCategory());
         response.setCampaign(lead.getCampaign());
@@ -1043,6 +1144,9 @@ public class LeadService {
         response.setDistrict(lead.getDistrict());
         response.setArea(lead.getArea());
         response.setUploadBatch(lead.getUploadBatch());
+        response.setExcelColumns(lead.getExcelColumns());
+        response.setExcelRowNumber(lead.getExcelRowNumber());
+        response.setExcelBatchAt(lead.getExcelBatchAt());
         response.setAssignedDate(lead.getAssignedDate());
 
         response.setSlNo(lead.getSlNo());
@@ -1154,16 +1258,54 @@ public class LeadService {
     }
 
     public void saveCallDisposition(String leadId, String outcome, String agent) {
-        Lead lead = leadRepository.findByLeadId(leadId).orElseThrow(() -> new IllegalArgumentException("Lead not found"));
-        assertLeadAccess(lead);
-        Map<String, String> before = captureLeadFields(lead);
-        PipelineStatus.apply(lead, outcome, new Date());
-        Authentication auth = SecurityContextHolder.getContext().getAuthentication();
-        if (isTelecaller(auth) && (lead.getAssignedTo() == null || lead.getAssignedTo().isBlank() || "Unassigned".equalsIgnoreCase(lead.getAssignedTo())))
-            lead.setAssignedTo(auth.getName());
-        recordFieldDiffs(lead, before, "Call Panel", "CALL", currentUsernameOr(agent));
-        lead.setUpdatedAt(new Date());
-        leadRepository.save(lead);
+        saveCallDisposition(leadId, outcome, agent, "", "", "", null);
+    }
+
+    public synchronized void saveCallDisposition(String leadId, String outcome, String agent, String notes,
+                                                  String followUpDate, String followUpNote, String eventId) {
+        String selected = LeadUpdateText.clean(outcome);
+        String updateNote = LeadUpdateText.clean(notes), nextDate = LeadUpdateText.clean(followUpDate),
+                nextNote = LeadUpdateText.clean(followUpNote);
+        if (selected.isEmpty() || selected.length() > 100 || updateNote.length() > 2000 || nextNote.length() > 2000)
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Invalid call disposition");
+        mutateCallLead(leadId, (lead, now) -> {
+            if (eventId != null && lead.getActivityHistory() != null &&
+                    lead.getActivityHistory().stream().anyMatch(h -> eventId.equals(h.getId()))) return false;
+            String oldStatus = lead.getStatus();
+            String oldDate = lead.getTcNextRefollowupDate();
+            PipelineStatus.apply(lead, selected, now);
+            // Sales-stage choices made in the actual call disposition imply an answered call.
+            if (PipelineStatus.outcome(selected).isEmpty() && !PipelineStatus.stage(selected).isEmpty()) {
+                lead.setCallOutcome("Answering");
+            }
+            if (!PipelineStatus.outcome(selected).isEmpty() || !PipelineStatus.stage(selected).isEmpty())
+                lead.setCallOutcomeAt(now);
+            if (!PipelineStatus.stage(selected).isEmpty()) lead.setSalesStageAt(now);
+            Authentication auth = SecurityContextHolder.getContext().getAuthentication();
+            String actor = currentUsernameOr(agent);
+            if (isTelecaller(auth) && (lead.getAssignedTo() == null || lead.getAssignedTo().isBlank() ||
+                    "Unassigned".equalsIgnoreCase(lead.getAssignedTo()))) lead.setAssignedTo(actor);
+            if (!nextDate.isEmpty() || !nextNote.isEmpty()) {
+                Map<String,Object> record = readUpdateRecord(lead);
+                if (!nextNote.isEmpty()) record.put("TC_NEXT_FOLLOWUP_NOTE", nextNote);
+                if (!nextDate.isEmpty()) {
+                    lead.setTcNextRefollowupDate(nextDate);
+                    record.put("TC_NEXT_FOLLOWUP_STATUS", "Pending");
+                }
+                writeUpdateRecord(lead, record);
+                if (!nextDate.isEmpty() && (!nextDate.equals(oldDate) || !nextNote.isEmpty())) {
+                    recordActivity(lead, "FOLLOWUP", "Call Panel", "Scheduled", "tcNextRefollowupDate",
+                        oldDate, nextDate, nextNote, actor);
+                }
+            }
+            String body = "Call outcome: " + selected;
+            if (!updateNote.isEmpty()) body += " | " + updateNote;
+            if (!nextNote.isEmpty() && !nextNote.equals(updateNote)) body += " | Follow-up: " + nextNote;
+            if (!nextDate.isEmpty()) body += " | Next follow-up: " + nextDate;
+            appendLeadUpdate(lead, body, now, eventId, "CALL_DISPOSITION", actor);
+            recordActivity(lead, "CALL", "Call Panel", "Call outcome saved", "status", oldStatus, selected, "Call disposition saved", actor);
+            return true;
+        });
     }
 
     public void recordActivity(String leadId, String type, String source, String action, String field, String previousValue, String newValue, String description, String updatedBy) {

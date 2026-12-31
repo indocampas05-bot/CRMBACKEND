@@ -31,7 +31,7 @@ public class LocalSimCallService {
             "NO_ANSWER", "CANCELLED");
 
     private static final Set<String> TERMINAL = Set.of(
-            "COMPLETED", "REJECTED", "FAILED", "BUSY", "NO_ANSWER", "CANCELLED");
+            "COMPLETED", "REJECTED", "FAILED", "BUSY", "NO_ANSWER", "CANCELLED", "INTERRUPTED");
 
     private static final long PENDING_TTL_SECONDS = 90;
     private static final long DISPATCHED_TTL_SECONDS = 60;
@@ -142,6 +142,7 @@ public class LocalSimCallService {
             .filter(c -> Set.of("INCOMING", "DIAL").contains(read(c, "action")))
             .filter(c -> agent.equals(read(c, "agentUsername")))
             .filter(c -> Set.of("CONNECTED", "ON_HOLD").contains(read(c, "status")))
+            .filter(c -> !Boolean.TRUE.equals(c.get("recoveryRequired")))
             .max((l, r) -> Long.compare(readLong(l, "createdAtMs"), readLong(r, "createdAtMs")))
             .map(LocalSimCallService::snapshot).orElse(Collections.emptyMap());
     }
@@ -155,6 +156,73 @@ public class LocalSimCallService {
             .filter(c -> isActive(read(c, "status")))
             .max((l, r) -> Long.compare(readLong(l, "createdAtMs"), readLong(r, "createdAtMs")))
             .map(LocalSimCallService::snapshot).orElse(Collections.emptyMap());
+    }
+
+    /** Recover the same user's existing outgoing call after a browser reload. */
+    public Map<String, Object> activeOutgoing(String agent) {
+        if (agent == null || agent.isBlank()) return Collections.emptyMap();
+        expireStale(System.currentTimeMillis());
+        return commands.values().stream()
+            .filter(c -> "DIAL".equals(read(c, "action")))
+            .filter(c -> agent.equals(read(c, "agentUsername")))
+            .filter(c -> isActive(read(c, "status")))
+            .max((l, r) -> Long.compare(readLong(l, "createdAtMs"), readLong(r, "createdAtMs")))
+            .map(LocalSimCallService::snapshot).orElse(Collections.emptyMap());
+    }
+
+    /**
+     * Owner-only recovery when the agent has checked the phone and confirmed there is no live call.
+     * No new call is created; queued controls for this specific call are cancelled.
+     */
+    public Map<String, Object> recoverEndedCall(String agent, String requestId) {
+        if (agent == null || agent.isBlank()) return Collections.emptyMap();
+        synchronized (commands) {
+            expireStale(System.currentTimeMillis());
+            Map<String, Object> c = commands.get(requestId);
+            if (c == null || !agent.equals(read(c, "agentUsername")) ||
+                !Set.of("DIAL", "INCOMING").contains(read(c, "action"))) return Collections.emptyMap();
+            synchronized (c) {
+                String status = read(c, "status");
+                if (TERMINAL.contains(status)) return snapshot(c);
+                long now = System.currentTimeMillis();
+                // A command already dispatched may still reach the phone. Don't race it with a new dial.
+                if ("DISPATCHED".equals(status) && now - readLong(c, "updatedAtMs") < DISPATCHED_TTL_SECONDS * 1000)
+                    throw new IllegalStateException("A dial command may still be reaching the phone. Wait for it to settle and check the phone again.");
+                for (Map<String, Object> child : commands.values()) {
+                    if (requestId.equals(read(child, "parentRequestId")) &&
+                        "DISPATCHED".equals(read(child, "status")))
+                        throw new IllegalStateException("A phone control is still in progress. Wait for it to finish, then confirm again.");
+                }
+                for (Map<String, Object> child : commands.values()) {
+                    if (requestId.equals(read(child, "parentRequestId"))) synchronized (child) {
+                        if ("PENDING".equals(read(child, "status")))
+                            finish(child, "CANCELLED", "Previous call was recovered.", null);
+                    }
+                }
+                if ("PENDING".equals(status)) {
+                    finish(c, "CANCELLED", "Cancelled before dialing.", null);
+                } else {
+                    // A manual confirmation is not an exact call log. Keep only already observed talk time.
+                    if (!Boolean.TRUE.equals(c.get("recoveryRequired"))) {
+                        markConnectionLost(c, Math.max(readLong(c,"updatedAtMs"), readLong(c,"connectedAtMs")));
+                    }
+                    finish(c, "INTERRUPTED", "Phone confirmed idle by the telecaller. Call duration may be incomplete.", null);
+                }
+                return snapshot(c);
+            }
+        }
+    }
+
+    private void markConnectionLost(Map<String,Object> c, long lastEvidenceMs) {
+        if (Boolean.TRUE.equals(c.get("recoveryRequired"))) return;
+        long segment = readLong(c,"talkSegmentStartedAtMs");
+        long accumulated = readLong(c,"talkAccumulatedMs");
+        if (segment > 0) accumulated += Math.max(0L, lastEvidenceMs - segment);
+        c.put("talkAccumulatedMs", accumulated);
+        c.put("talkSegmentStartedAtMs", 0L);
+        c.put("recoveryRequired", true);
+        c.put("durationUncertain", true);
+        c.put("message", "Phone connection was interrupted. If the call has ended on the phone, confirm recovery.");
     }
 
     private Map<String, Object> createDial(Map<String, Object> request) {
@@ -184,7 +252,9 @@ public class LocalSimCallService {
                     if ("DIAL".equals(read(c, "action"))
                             && agent.equals(read(c, "agentUsername"))
                             && mobile.equals(read(c, "leadMobile"))
+                            && stringValue(request.get("leadId")).equals(read(c, "leadId"))
                             && isActive(read(c, "status"))
+                            && !Boolean.TRUE.equals(c.get("recoveryRequired"))
                             && nowMs - readLong(c, "createdAtMs") < DUPLICATE_WINDOW_SECONDS * 1000) {
                         return snapshot(c);
                     }
@@ -356,6 +426,14 @@ public class LocalSimCallService {
                     throw new IllegalArgumentException("Another PC is registered for this telecaller. Close its Companion and wait 20 seconds.");
                 companion.lastBtTrueMs = 0;
             }
+            if (!btConnected && companion.btConnected) {
+                for (Map<String, Object> c : commands.values()) synchronized (c) {
+                    if (wantedUser.equals(read(c,"agentUsername")) && device.equals(read(c,"deviceId")) &&
+                        Set.of("DIAL","INCOMING").contains(read(c,"action")) &&
+                        Set.of("RINGING","CONNECTED","ON_HOLD").contains(read(c,"status")))
+                        markConnectionLost(c, companion.lastBtTrueMs);
+                }
+            }
             companion.deviceId = device;
             companion.btConnected = btConnected;
             companion.lastSeenMs = nowMs;
@@ -367,8 +445,9 @@ public class LocalSimCallService {
                     .filter(c -> wantedUser.equals(read(c, "agentUsername")))
                     .filter(c -> {
                         Map<String, Object> parent = commands.get(read(c, "parentRequestId"));
-                        return parent == null || read(parent, "deviceId").isBlank()
-                                || deviceId.trim().equals(read(parent, "deviceId"));
+                        return read(c,"parentRequestId").isBlank() ||
+                                (parent != null && isActive(read(parent,"status")) &&
+                                 (read(parent,"deviceId").isBlank() || device.equals(read(parent,"deviceId"))));
                     })
                     .min((l, r) -> {
                         int lp = "HANGUP".equals(read(l, "action")) ? 0 : 1;
@@ -467,7 +546,7 @@ public class LocalSimCallService {
                 // accept it, otherwise duration stays wrong (often 0 => answered call shown as not answering).
                 // Any final status is accepted here (the call may have been closed as FAILED / NO_ANSWER by a
                 // timeout while the phone really talked).
-                if (Set.of("DIAL", "INCOMING").contains(read(command, "action")) && duration != null && (duration > 0 || exact)) {
+                if (Set.of("DIAL", "INCOMING").contains(read(command, "action")) && duration != null && (duration > 0 || (exact && duration == 0))) {
                     applyLateDuration(command, duration, exact);
                 }
                 return snapshot(command);
@@ -480,6 +559,8 @@ public class LocalSimCallService {
             } else {
                 long t = System.currentTimeMillis();
                 command.put("status", normalizedStatus);
+                if (Set.of("RINGING", "CONNECTED", "ON_HOLD").contains(normalizedStatus))
+                    command.remove("recoveryRequired");
                 if (!cleanMessage.isEmpty()) command.put("message", cleanMessage);
                 if ("CONNECTED".equals(normalizedStatus)) {
                     if (readLong(command, "connectedAtMs") == 0) {
@@ -513,12 +594,16 @@ public class LocalSimCallService {
             if (parent != null) {
                 synchronized (parent) {
                     if (TERMINAL.contains(read(parent, "status"))) {
-                        if ("COMPLETED".equals(normalizedStatus) && duration != null && (duration > 0 || exact)) {
+                        if ("COMPLETED".equals(normalizedStatus) && duration != null && (duration > 0 || (exact && duration == 0))) {
                             applyLateDuration(parent, duration, exact);
                         }
                     } else {
                         if ("COMPLETED".equals(normalizedStatus)) {
-                            parent.put("message", "Hang-up requested. Waiting for phone end event.");
+                            if (exact && duration != null && duration >= 0) {
+                                finish(parent, "COMPLETED", "Phone confirmed call ended.", duration, true);
+                            } else {
+                                parent.put("message", "Hang-up requested. Waiting for phone end event.");
+                            }
                         } else if ("FAILED".equals(normalizedStatus)) {
                             parent.put("message", "Could not end the call from the CRM: "
                                     + (cleanMessage.isEmpty() ? "phone did not respond." : cleanMessage)
@@ -567,7 +652,14 @@ public class LocalSimCallService {
 
     private void finish(Map<String, Object> c, String status, String message, Integer duration, boolean exact) {
         long t = System.currentTimeMillis();
+        boolean uncertain = Boolean.TRUE.equals(c.get("durationUncertain"));
+        if (uncertain && !(exact && duration != null && duration >= 0)
+                && Set.of("DIAL","INCOMING").contains(read(c,"action"))) {
+            status = "INTERRUPTED";
+            duration = null;
+        }
         c.put("status", status);
+        c.remove("recoveryRequired");
         if (message != null && !message.isEmpty()) c.put("message", message);
         long segmentStart = readLong(c, "talkSegmentStartedAtMs");
         long accumulated = readLong(c, "talkAccumulatedMs");
@@ -579,18 +671,14 @@ public class LocalSimCallService {
             accumulated = duration * 1000L;
             c.put("durationFromPhone", true);
             c.put("durationExact", true);
+            c.remove("durationUncertain");
         } else if (duration != null && duration > 0) {
             secs = duration;
             accumulated = duration * 1000L;
             c.put("durationFromPhone", true);
         }
-        // The call WAS answered (phone reported CONNECTED) but it lasted under a second: keep it answered.
-        // (Not when the call log itself said 0 seconds - then nobody picked up.)
-        if (!exact && secs == 0 && "COMPLETED".equals(status) && readLong(c, "connectedAtMs") > 0) {
-            secs = 1;
-            accumulated = 1000L;
-        }
-        c.put("answered", secs > 0);
+        // A connection under one second is answered, but it does not manufacture a second of talk time.
+        c.put("answered", secs > 0 || (!exact && readLong(c, "connectedAtMs") > 0));
         c.put("talkAccumulatedMs", accumulated);
         c.put("talkSegmentStartedAtMs", 0L);
         c.put("duration", secs);
@@ -622,18 +710,22 @@ public class LocalSimCallService {
             callRepository.findFirstByRequestId(requestId).ifPresent(call -> {
                 int old = call.getDuration() == null ? 0 : call.getDuration();
                 // phone call-log value is exact, so it may also correct a wrong (larger) older value
-                call.setDuration(fromPhone ? secs : Math.max(old, secs));
+                call.setDuration(fromPhone || "INTERRUPTED".equals(status) ? secs : Math.max(old, secs));
                 int finalSecs = call.getDuration() == null ? 0 : call.getDuration();
                 // talk time > 0 = answered. COMPLETED with no talk time = the client never picked up
-                call.setCallStatus(finalSecs > 0 ? "ended"
+                call.setCallStatus("INTERRUPTED".equals(status)
+                        ? (Boolean.TRUE.equals(c.get("answered")) ? "interrupted_answered" : "interrupted")
+                        : finalSecs > 0 ? "ended"
+                        : Boolean.TRUE.equals(c.get("answered")) ? "answered"
                         : "COMPLETED".equals(status) ? "no_answer" : status.toLowerCase());
                 if (call.getEndedAt() == null) call.setEndedAt(new Date());
                 call.setServerFinalized(Boolean.TRUE);
                 call.setUpdatedAt(new Date());
                 callRepository.save(call);
             });
-        } catch (Exception ignored) {
-            // the browser also saves the final duration; never break the call flow because of this
+        } catch (Exception ex) {
+            // The terminal incoming command remains eligible for persistence retry.
+            LOG.warn("Could not persist finalized SIM call ({}): {}", read(c,"action"), ex.getClass().getSimpleName());
         }
     }
 
@@ -642,11 +734,16 @@ public class LocalSimCallService {
         long t = System.currentTimeMillis();
         boolean alreadyExact = Boolean.TRUE.equals(c.get("durationExact"));
         // an exact call-log value is never replaced by a timer estimate
-        if (alreadyExact && !exact) return;
+        if ((alreadyExact || Boolean.TRUE.equals(c.get("durationUncertain"))) && !exact) return;
         int current = (int) (readLong(c, "talkAccumulatedMs") / 1000L);
         if (duration == current && (alreadyExact || (!exact && Boolean.TRUE.equals(c.get("answered"))))) return;
         c.put("durationFromPhone", true);
-        if (exact) c.put("durationExact", true);
+        if (exact) {
+            c.put("durationExact", true);
+            c.remove("durationUncertain");
+            c.remove("recoveryRequired");
+            if ("INTERRUPTED".equals(read(c,"status"))) c.put("status","COMPLETED");
+        }
         c.put("talkAccumulatedMs", duration * 1000L);
         c.put("duration", duration);
         c.put("answered", duration > 0);
@@ -696,30 +793,23 @@ public class LocalSimCallService {
                 long age = (nowMs - readLong(c, "updatedAtMs")) / 1000;
                 long createdAge = (nowMs - readLong(c, "createdAtMs")) / 1000;
 
-                if ("INCOMING".equals(read(c, "action")) && isActive(status)) {
-                    Companion device = companions.get(read(c, "agentUsername"));
-                    if (device == null || !read(c, "deviceId").equals(device.deviceId)
-                        || nowMs - device.lastSeenMs > 45_000)
-                        finish(c, "FAILED", "Incoming call connection lost", null);
+                if (Set.of("DIAL","INCOMING").contains(read(c,"action")) &&
+                    Set.of("RINGING","CONNECTED","ON_HOLD").contains(status)) {
+                    Companion device = companions.get(read(c,"agentUsername"));
+                    if (device == null || !read(c,"deviceId").equals(device.deviceId) ||
+                        nowMs - device.lastSeenMs > COMPANION_ONLINE_SECONDS * 1000 ||
+                        !device.btConnected) {
+                        long evidence = device == null ? readLong(c,"updatedAtMs") : device.lastBtTrueMs;
+                        markConnectionLost(c, Math.max(readLong(c,"connectedAtMs"), evidence));
+                    }
                 }
-                // STUCK-CALL-FIX: PC / companion died during a call
-                if ("DIAL".equals(read(c, "action"))
-                        && Set.of("RINGING", "CONNECTED", "ON_HOLD").contains(status)) {
-                    Companion pc = companions.get(read(c, "agentUsername"));
-                    if (pc == null || !read(c, "deviceId").equals(pc.deviceId)
-                            || nowMs - pc.lastSeenMs > 60_000) {
-                        // count talk time only until the PC was last seen
-                        long start = readLong(c, "talkSegmentStartedAtMs");
-                        if (start > 0 && pc != null) {
-                            c.put("talkAccumulatedMs", readLong(c, "talkAccumulatedMs")
-                                    + Math.max(0L, pc.lastSeenMs - start));
-                        }
-                        c.put("talkSegmentStartedAtMs", 0L);
-                        finish(c, "FAILED", "Call connection lost (companion stopped)", null);
+                if ("PENDING".equals(status) && "DIAL".equals(read(c,"action"))) {
+                    Companion owner = companions.get(read(c,"agentUsername"));
+                    if (owner == null || nowMs - owner.lastSeenMs > COMPANION_ONLINE_SECONDS * 1000) {
+                        finish(c, "CANCELLED", "Connection lost before dialing. Start a new call when the phone is ready.", null);
                         continue;
                     }
                 }
-
                 if ("PENDING".equals(status) && createdAge > PENDING_TTL_SECONDS) {
                     String agent = read(c, "agentUsername");
                     Companion companion = agent.isEmpty() ? null : companions.get(agent);
@@ -814,6 +904,27 @@ public class LocalSimCallService {
             Object value = map.get(key);
             return value instanceof Number ? ((Number) value).longValue() : 0L;
         }
+    }
+
+    public java.util.List<Call> liveReportingCalls(String agent) {
+        java.util.List<Call> out = new java.util.ArrayList<>();
+        expireStale(System.currentTimeMillis());
+        for (Map<String,Object> raw : commands.values()) {
+            Map<String,Object> c = snapshot(raw);
+            String action = read(c,"action"), status = read(c,"status"), owner = read(c,"agentUsername");
+            if (!Set.of("DIAL","INCOMING").contains(action) ||
+                !Set.of("RINGING","CONNECTED","ON_HOLD").contains(status) ||
+                owner.isBlank() || (agent != null && !agent.equals(owner))) continue;
+            Call row = new Call();
+            row.setRequestId(read(c,"requestId")); row.setAgentUsername(owner);
+            row.setDirection("INCOMING".equals(action) ? "incoming" : "outgoing");
+            row.setLeadId(read(c,"leadId")); row.setLeadName(read(c,"leadName")); row.setLeadMobile(read(c,"leadMobile"));
+            row.setCallStatus(status.toLowerCase(java.util.Locale.ROOT));
+            row.setDuration((int) readLong(c,"duration")); row.setStartedAt(new Date(readLong(c,"createdAtMs")));
+            row.setCreatedAt(row.getStartedAt()); row.setUpdatedAt(new Date());
+            out.add(row);
+        }
+        return out;
     }
 
     private static Map<String, Object> snapshot(Map<String, Object> source) {
